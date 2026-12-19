@@ -10,7 +10,7 @@ const KEY = 'excerpt';
 const STAGE_W = 480; // 발췌 이미지의 기준 가로 폭(px)
 const DEFAULTS = { useWindow: true, includeTopbar: false, includeSendbar: false };
 // CSS 파일이 덮어써지거나 일부 속성(inset 등)이 안 먹는 환경에서도 창이 보이도록 핵심 배치는 인라인으로 건다
-const OV_STYLE = 'position:fixed;left:0;top:0;right:0;bottom:0;z-index:100000;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.65);';
+const OV_STYLE = 'position:fixed!important;left:0!important;top:0!important;margin:0!important;transform:none!important;z-index:100000!important;display:flex!important;box-sizing:border-box;align-items:center;justify-content:center;background:rgba(0,0,0,.65);';
 
 const ALLOWED = new Set(['P', 'BR', 'EM', 'I', 'STRONG', 'B', 'Q', 'U', 'S', 'DEL', 'CODE', 'PRE', 'BLOCKQUOTE', 'SPAN', 'UL', 'OL', 'LI', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'HR', 'SUB', 'SUP', 'MARK', 'SMALL']);
 const DROP = new Set(['SCRIPT', 'STYLE', 'IFRAME', 'IMG', 'VIDEO', 'AUDIO', 'SVG', 'OBJECT', 'EMBED', 'BUTTON', 'INPUT', 'TEXTAREA', 'SELECT', 'FORM', 'LINK', 'META', 'CANVAS']);
@@ -132,6 +132,21 @@ function snapshotSelection() {
     return { segs, rect: { left: rr.left, right: rr.right, top: rr.top, bottom: rr.bottom } };
 }
 
+// 모바일 모드에서 top:0;bottom:0 이 높이 0으로 계산되는 경우가 있어, 화면 크기를 px 로 직접 지정한다
+function sizeOverlay(ov) {
+    ov.style.setProperty('width', innerWidth + 'px', 'important');
+    ov.style.setProperty('height', (window.visualViewport?.height || innerHeight) + 'px', 'important');
+}
+function mountOverlay(ov) {
+    ov.style.cssText = OV_STYLE;
+    sizeOverlay(ov);
+    document.body.appendChild(ov);
+}
+function overlayBad(ov) {
+    const r = ov.getBoundingClientRect();
+    return r.width < 10 || r.height < 10;
+}
+
 function mergeSegs(a, b) {
     const map = new Map();
     [...a, ...b].forEach(s => map.set(s.key, s));
@@ -195,6 +210,7 @@ function updateFloat() {
     const f = state.float;
     if (!f) return;
     refreshPanel();
+    dropDeadPreview();
     if (state.preview || (!state.snap && !state.basket.length)) {
         f.style.display = 'none';
         return;
@@ -203,9 +219,14 @@ function updateFloat() {
     placeFloat(state.snap?.rect);
 }
 
+function dropDeadPreview() {
+    if (state.preview && !state.preview.dom.ov.isConnected) state.preview = null;
+}
+
 function onSel(delay = 150) {
     clearTimeout(state.selTimer);
     state.selTimer = setTimeout(() => {
+        dropDeadPreview();
         if (state.preview) return;
         const wait = state.pressUntil - Date.now();
         if (wait > 0) { onSel(wait + 50); return; }
@@ -236,7 +257,6 @@ function onFloatClick(e) {
         } else if (act === 'now') {
             const items = mergeSegs(state.basket, segs);
             if (!items.length) return toast('warning', '선택된 글이 없어요');
-            toast('info', `미리보기를 여는 중… (${items.length}개 구간)`);
             clearSelection();
             state.snap = null;
             openPreview(items);
@@ -261,7 +281,6 @@ function openBasketList() {
     $('.ste-listov')?.remove();
     if (!state.basket.length) return;
     const ov = el('div', 'ste-overlay ste-listov');
-    ov.style.cssText = OV_STYLE;
     const openedAt = Date.now();
     const close = () => ov.remove();
     const draw = () => {
@@ -291,7 +310,7 @@ function openBasketList() {
         close();
     });
     draw();
-    document.body.appendChild(ov);
+    mountOverlay(ov);
 }
 
 /* ---------- 확장 메뉴 / 설정 패널 ---------- */
@@ -330,7 +349,7 @@ function mountUi() {
                             <div id="excerpt_list" class="menu_button menu_button_icon"><i class="fa-solid fa-list"></i><span>구간 보기</span></div>
                             <div id="excerpt_clear" class="menu_button menu_button_icon"><i class="fa-solid fa-xmark"></i><span>비우기</span></div>
                         </div>
-                        <small>v0.1.2</small>
+                        <small>v0.1.3</small>
                     </div>
                 </div>
             </div>`);
@@ -583,7 +602,6 @@ function openPreview(items) {
     const s = getSettings();
 
     const ov = el('div', 'ste-overlay');
-    ov.style.cssText = OV_STYLE;
     ov.setAttribute('role', 'dialog');
     ov.setAttribute('aria-modal', 'true');
     ov.innerHTML = `
@@ -604,7 +622,7 @@ function openPreview(items) {
                 <button type="button" class="ste-primary" data-act="save"><i class="fa-solid fa-download"></i> 이미지 저장</button>
             </div>
         </div>`;
-    document.body.appendChild(ov);
+    mountOverlay(ov);
 
     const pv = {
         items: [...items], saved: false, token: 0, busy: false, openedAt: Date.now(),
@@ -613,9 +631,13 @@ function openPreview(items) {
     state.preview = pv;
     requestAnimationFrame(() => {
         if (state.preview !== pv) return;
-        const r = ov.getBoundingClientRect();
-        if (r.width < 10 || r.height < 10 || r.top > innerHeight) {
-            toast('error', `미리보기 창이 화면에 나타나지 못했어요 (${Math.round(r.width)}×${Math.round(r.height)}, top ${Math.round(r.top)})`);
+        if (overlayBad(ov)) { document.documentElement.appendChild(ov); sizeOverlay(ov); }
+        if (overlayBad(ov)) {
+            const r = ov.getBoundingClientRect();
+            toast('error', `미리보기 창이 화면에 나타나지 못했어요 (${Math.round(r.width)}×${Math.round(r.height)})`);
+            closePreview(false);
+        } else {
+            fit();
         }
     });
     ov.querySelectorAll('[data-opt]').forEach(i => { i.checked = !!s[i.dataset.opt]; });
@@ -781,7 +803,8 @@ function init() {
     addEventListener('blur', () => { state.mouseDown = false; });
 
     $('#chat')?.addEventListener('scroll', () => { if (state.snap && !isMobile()) onSel(60); }, { passive: true });
-    addEventListener('resize', () => { if (state.float) { state.float.dataset.sig = ''; } updateFloat(); if (state.preview) fit(); });
+    addEventListener('resize', () => { if (state.float) { state.float.dataset.sig = ''; } updateFloat(); if (state.preview) { sizeOverlay(state.preview.dom.ov); fit(); } });
+    window.visualViewport?.addEventListener('resize', () => { if (state.preview) { sizeOverlay(state.preview.dom.ov); fit(); } });
 
     // 확장 설정 패널 / 요술봉 메뉴 (DOM 준비가 늦을 수 있어 재시도)
     let tries = 0;
