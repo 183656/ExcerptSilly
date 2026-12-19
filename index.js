@@ -14,7 +14,7 @@ const DEFAULTS = {
     gapStyle: 'dots', gapCustom: '',
     radius: 'soft', radiusCustom: '24',
     replaceOn: true, rules: [{ find: '@persona', repl: '@user' }], findWords: [], replWords: [],
-    mosaicSize: '8', mosaicMode: 'pixel', mosaicColor: '#808080',
+    mosaicSize: '4', mosaicMode: 'pixel', mosaicColor: '#C7CEEA', themeName: '',
 };
 const FRAME_RADIUS = { square: 0, soft: 16 }; // 발췌 이미지 전체 모서리 (custom 은 직접 입력)
 // CSS 파일이 덮어써지거나 일부 속성(inset 등)이 안 먹는 환경에서도 창이 보이도록 핵심 배치는 인라인으로 건다
@@ -37,6 +37,7 @@ const state = {
     mouseDown: false,
     selTimer: 0,
     preview: null,
+    pu: null,        // power-user 설정(테마 목록) 폴백
 };
 
 /* ---------- helpers ---------- */
@@ -58,6 +59,8 @@ function getSettings() {
     for (const [k, v] of Object.entries(DEFAULTS)) if (s[k] === undefined) s[k] = typeof v === 'object' ? structuredClone(v) : v;
     for (const k of ['rules', 'findWords', 'replWords']) if (!Array.isArray(s[k])) s[k] = structuredClone(DEFAULTS[k]);
     if (!['square', 'soft', 'custom'].includes(s.radius)) s.radius = 'soft'; // 이전 버전 값 정리
+    if (!['3', '4', '6', '8', '12'].includes(String(s.mosaicSize))) s.mosaicSize = '4';
+    if (!s.mosaicColor || String(s.mosaicColor).toLowerCase() === '#808080') s.mosaicColor = '#C7CEEA';
     return s;
 }
 const saveSettings = () => ctx()?.saveSettingsDebounced?.();
@@ -359,7 +362,7 @@ function mountUi() {
                             <div id="excerpt_list" class="menu_button menu_button_icon"><i class="fa-solid fa-list"></i><span>구간 보기</span></div>
                             <div id="excerpt_clear" class="menu_button menu_button_icon"><i class="fa-solid fa-xmark"></i><span>비우기</span></div>
                         </div>
-                        <small>v0.1.8</small>
+                        <small>v0.1.9</small>
                     </div>
                 </div>
             </div>`);
@@ -475,7 +478,7 @@ async function bake(stage) {
     }
 
     const base = bg.blur > 0 ? blurCanvas(sharp, bg.blur * S) : sharp;
-    const strength = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--SmartThemeBlurStrength')) || 0;
+    const strength = parseFloat(getComputedStyle(stage).getPropertyValue('--SmartThemeBlurStrength')) || 0;
     const glass = strength > 0 ? blurCanvas(base, strength * S) : base;
 
     const sr = stage.getBoundingClientRect();
@@ -514,30 +517,57 @@ const RESET_DECOR = {
 function neutralize(node, mode) {
     const set = o => { for (const [k, v] of Object.entries(o)) node.style.setProperty(k, v, 'important'); };
     if (mode === 'lite') { set(RESET_LITE); return; }
-    set(RESET_LAYOUT);
-    set(RESET_DECOR);
+    set(RESET_LAYOUT);                 // 위치/크기만 중립화
+    if (mode === 'full') set(RESET_DECOR); // 배경/테두리/그림자까지 제거
 }
-function wrapAncestors(src, inner) {
+function wrapAncestors(src, inner, mode = 'full') {
     let node = inner;
     for (let a = src.parentElement; a && a !== document.body && a !== document.documentElement; a = a.parentElement) {
         const w = a.cloneNode(false);
         w.removeAttribute('style');
         w.classList.add('ste-anc');
-        neutralize(w, 'full');
+        neutralize(w, mode);
         w.appendChild(node);
         node = w;
     }
     return node;
 }
-function buildChatTree() {
+// keepDecor=true: 원본 #sheld/#chat 의 배경·테두리·그림자를 원본 CSS 그대로 쓴다 (겹쳐 보이지 않게 내 층은 두지 않음)
+function buildChatTree(keepDecor) {
     const live = $('#chat');
+    const mode = keepDecor ? 'layout' : 'full';
     const chatBox = live ? live.cloneNode(false) : document.createElement('div');
     chatBox.removeAttribute('style');
     chatBox.classList.add('ste-chat');
-    neutralize(chatBox, 'full');
-    chatBox.style.setProperty('padding', '4px 0', 'important');
-    return { root: live ? wrapAncestors(live, chatBox) : chatBox, chatBox };
+    neutralize(chatBox, mode);
+    if (!keepDecor) chatBox.style.setProperty('padding', '4px 0', 'important');
+    return { root: live ? wrapAncestors(live, chatBox, mode) : chatBox, chatBox };
 }
+
+/* ---------- 테마 (발췌 디자인에만 적용, 실제 화면 테마는 건드리지 않음) ---------- */
+const THEME_VARS = {
+    main_text_color: '--SmartThemeBodyColor', italics_text_color: '--SmartThemeEmColor',
+    underline_text_color: '--SmartThemeUnderlineColor', quote_text_color: '--SmartThemeQuoteColor',
+    blur_tint_color: '--SmartThemeBlurTintColor', chat_tint_color: '--SmartThemeChatTintColor',
+    user_mes_blur_tint_color: '--SmartThemeUserMesBlurTintColor', bot_mes_blur_tint_color: '--SmartThemeBotMesBlurTintColor',
+    shadow_color: '--SmartThemeShadowColor', border_color: '--SmartThemeBorderColor',
+};
+function getThemes() {
+    const l = ctx()?.powerUserSettings?.themes ?? state.pu?.themes;
+    return Array.isArray(l) ? l : [];
+}
+function themeOptionsHtml() {
+    return '<option value="">현재 테마</option>' + getThemes().map(t => `<option value="${esc(t.name)}">${esc(t.name)}</option>`).join('');
+}
+function applyThemeVars(stage, name) {
+    [...Object.values(THEME_VARS), '--SmartThemeBlurStrength'].forEach(v => stage.style.removeProperty(v));
+    if (!name) return;
+    const t = getThemes().find(x => x.name === name);
+    if (!t) return;
+    for (const [k, v] of Object.entries(THEME_VARS)) if (t[k]) stage.style.setProperty(v, t[k]);
+    if (t.blur_strength != null) stage.style.setProperty('--SmartThemeBlurStrength', t.blur_strength + 'px');
+}
+
 function frameRadiusPx(s) {
     if (s.radius === 'custom') return Math.max(0, Math.min(240, parseInt(s.radiusCustom, 10) || 0));
     return FRAME_RADIUS[s.radius] ?? 0;
@@ -763,9 +793,11 @@ function mzRects(stageEl) {
     const k = sr.width / STAGE_W || 1;
     const out = [];
     stageEl.querySelectorAll('.ste-mz').forEach(sp => {
+        const cs = getComputedStyle(sp.parentElement || sp);
+        const fs = parseFloat(cs.fontSize) || 15;
         for (const r of sp.getClientRects()) {
             if (r.width < 1 || r.height < 1) continue;
-            out.push({ x: (r.left - sr.left) / k, y: (r.top - sr.top) / k, w: r.width / k, h: r.height / k });
+            out.push({ x: (r.left - sr.left) / k, y: (r.top - sr.top) / k, w: r.width / k, h: r.height / k, fs, col: cs.color });
         }
     });
     return out;
@@ -841,30 +873,35 @@ function scheduleMosaic() {
     }
 }
 // 좌표계: 영역 왼쪽 위가 (0,0), 단위는 css px, sc 는 캔버스 배율
-function drawMosaic(c2, w, h, sc, size, color, mode, seed) {
-    const m = /^#?([0-9a-f]{6})$/i.exec(color || '');
-    const n = m ? parseInt(m[1], 16) : 0x808080;
-    const R = (n >> 16) & 255, G = (n >> 8) & 255, B = n & 255;
-    const cl = v => Math.max(0, Math.min(255, Math.round(v)));
+function drawMosaic(c2, w, h, sc, size, color, mode, seed, textColor) {
     if (mode === 'solid') {
-        c2.fillStyle = `rgb(${R},${G},${B})`;
+        // 단색: 고른 색으로 완전히 가림
+        const m = /^#?([0-9a-f]{6})$/i.exec(color || '');
+        const n = m ? parseInt(m[1], 16) : 0xC7CEEA;
+        c2.fillStyle = `rgb(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255})`;
         c2.fillRect(0, 0, Math.ceil(w * sc), Math.ceil(h * sc));
         return;
     }
+    // 모자이크(투명): 글자색 블록의 투명도만 달리해서 원래 배경이 비쳐 보인다. 색 설정과 무관.
+    const tm = /rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)/.exec(textColor || '');
+    const R = tm ? +tm[1] : 70, G = tm ? +tm[2] : 70, B = tm ? +tm[3] : 70;
     const bs = Math.max(2, size);
     for (let by = 0, j = 0; by < h; by += bs, j++) {
         for (let bx = 0, i = 0; bx < w; bx += bs, i++) {
             const t = Math.sin((i + 1) * 12.9898 + (j + 1) * 78.233 + seed) * 43758.5453;
-            const f = 0.7 + (t - Math.floor(t)) * 0.6; // 블록마다 밝기를 조금씩 달리해 모자이크처럼
-            c2.fillStyle = `rgb(${cl(R * f)},${cl(G * f)},${cl(B * f)})`;
-            c2.fillRect(Math.floor(bx * sc), Math.floor(by * sc),
-                Math.ceil(Math.min(bs, w - bx) * sc) + 1, Math.ceil(Math.min(bs, h - by) * sc) + 1);
+            const a = 0.2 + (t - Math.floor(t)) * 0.6;
+            c2.fillStyle = `rgba(${R},${G},${B},${a.toFixed(2)})`;
+            const x0 = Math.round(bx * sc), x1 = Math.round(Math.min(bx + bs, w) * sc);
+            const y0 = Math.round(by * sc), y1 = Math.round(Math.min(by + bs, h) * sc);
+            c2.fillRect(x0, y0, x1 - x0, y1 - y0);
         }
     }
 }
+// 가리는 영역 = 글자 높이에 딱 맞게 (줄 상자 높이보다 작게, 가로는 글자 폭 그대로)
 function mzBox(r) {
-    const x = Math.round(r.x) - 2, y = Math.round(r.y) - 2;
-    return { x, y, w: Math.ceil(r.w) + 4, h: Math.ceil(r.h) + 4, seed: x * 0.37 + y * 0.91 };
+    const h = Math.min(r.h, r.fs * 1.1);
+    const x = Math.round(r.x), y = Math.round(r.y + (r.h - h) / 2);
+    return { x, y, w: Math.ceil(r.w), h: Math.ceil(h), seed: x * 0.37 + y * 0.91 };
 }
 function refreshMosaic() {
     const pv = state.preview;
@@ -872,7 +909,7 @@ function refreshMosaic() {
     const stage = pv.dom.stage;
     stage.querySelectorAll('.ste-mzov').forEach(n => n.remove());
     const st = getSettings();
-    const size = parseInt(st.mosaicSize, 10) || 8;
+    const size = parseInt(st.mosaicSize, 10) || 4;
     const sc = Math.min(2, window.devicePixelRatio || 1);
     for (const r of mzRects(stage)) {
         const b = mzBox(r);
@@ -881,7 +918,7 @@ function refreshMosaic() {
         c.height = Math.ceil(b.h * sc);
         c.className = 'ste-mzov ste-noexport';
         c.style.cssText = `left:${b.x}px;top:${b.y}px;width:${b.w}px;height:${b.h}px;`;
-        drawMosaic(c.getContext('2d'), b.w, b.h, sc, size, st.mosaicColor, st.mosaicMode, b.seed);
+        drawMosaic(c.getContext('2d'), b.w, b.h, sc, size, st.mosaicColor, st.mosaicMode, b.seed, r.col);
         stage.appendChild(c);
     }
 }
@@ -975,6 +1012,7 @@ async function renderStage() {
     stage.innerHTML = '';
     stage.classList.toggle('ste-nopanel', !s.useWindow);
     stage.style.setProperty('--ste-radius', frameRadiusPx(s) + 'px');
+    applyThemeVars(stage, s.themeName);
     stage.appendChild(el('div', 'ste-bg'));
     const content = el('div', 'ste-content');
     stage.appendChild(content);
@@ -984,8 +1022,10 @@ async function renderStage() {
         if (tb) content.appendChild(tb);
     }
     const body = el('div', 'ste-body');
-    const panel = el('div', 'ste-panel', '<div class="ste-blurlayer"></div><div class="ste-tint"></div>');
-    const { root: chatRoot, chatBox } = buildChatTree();
+    const panel = el('div', 'ste-panel', '<div class="ste-blurlayer"></div>');
+    const liveChat = $('#chat');
+    panel.style.borderRadius = s.useWindow && liveChat ? getComputedStyle(liveChat).borderRadius : '0';
+    const { root: chatRoot, chatBox } = buildChatTree(!!s.useWindow);
     panel.appendChild(chatRoot);
     body.appendChild(panel);
     content.appendChild(body);
@@ -1024,6 +1064,9 @@ function syncOptUi(ov, s = getSettings()) {
     if (c) c.style.display = s.gapStyle === 'custom' ? '' : 'none';
     const rc = $('[data-opt="radiusCustom"]', ov);
     if (rc) { rc.style.display = ''; rc.disabled = s.radius !== 'custom'; rc.style.opacity = s.radius === 'custom' ? '1' : '.4'; }
+    const mzs = $('.ste-sec[data-sec="mz"]', ov);
+    if (mzs) mzs.dataset.mzmode = s.mosaicMode === 'solid' ? 'solid' : 'pixel';
+    ov.querySelectorAll('[data-sw]').forEach(b => b.classList.toggle('on', b.dataset.sw.toLowerCase() === String(s.mosaicColor).toLowerCase()));
 }
 
 function openPreview(items) {
@@ -1046,6 +1089,9 @@ function openPreview(items) {
                 <button type="button" class="ste-mini" data-act="mz-all">같은 글 모두</button>
             </div>
             <div class="ste-opts">
+                <div class="ste-grp"><span class="ste-lab">테마</span>
+                    <select data-opt="themeName">${themeOptionsHtml()}</select>
+                </div>
                 <div class="ste-grp"><span class="ste-lab">디자인</span>
                     <label><input type="checkbox" data-opt="useWindow"> 메시지창</label>
                     <label><input type="checkbox" data-opt="includeTopbar"> 상단바</label>
@@ -1085,23 +1131,27 @@ function openPreview(items) {
                     </div>
                     <div class="ste-rules"></div>
                 </details>
-                <details class="ste-sec" data-sec="mz">
+                <details class="ste-sec" data-sec="mz" data-mzmode="pixel">
                     <summary><button type="button" class="ste-pencil" data-act="edit" aria-label="편집"><i class="fa-solid fa-pencil"></i></button>모자이크 <span class="ste-mzcount"></span></summary>
                     <small>미리보기의 글을 드래그하면 [가리기] 버튼이 떠요.</small>
-                    <div class="ste-grp"><span class="ste-lab">모양 / 색</span>
+                    <div class="ste-grp"><span class="ste-lab">모양</span>
                         <select data-opt="mosaicMode">
-                            <option value="pixel">모자이크</option>
+                            <option value="pixel">모자이크 (투명)</option>
                             <option value="solid">단색</option>
                         </select>
-                        <input type="color" data-opt="mosaicColor" aria-label="가리는 색">
                     </div>
-                    <div class="ste-grp"><span class="ste-lab">픽셀 크기</span>
+                    <div class="ste-grp ste-for-pixel"><span class="ste-lab">픽셀 크기</span>
                         <select data-opt="mosaicSize">
-                            <option value="5">작게 · 5px</option>
-                            <option value="8">보통 · 8px</option>
-                            <option value="12">크게 · 12px</option>
-                            <option value="18">아주 크게 · 18px</option>
+                            <option value="3">아주 작게 · 3px</option>
+                            <option value="4">작게 · 4px</option>
+                            <option value="6">보통 · 6px</option>
+                            <option value="8">크게 · 8px</option>
+                            <option value="12">아주 크게 · 12px</option>
                         </select>
+                    </div>
+                    <div class="ste-grp ste-for-solid"><span class="ste-lab">색</span>
+                        <span class="ste-swatches"><button type="button" class="ste-sw" data-sw="#FFC8DD" style="background:#FFC8DD" aria-label="#FFC8DD"></button><button type="button" class="ste-sw" data-sw="#FFD6A5" style="background:#FFD6A5" aria-label="#FFD6A5"></button><button type="button" class="ste-sw" data-sw="#FDFFB6" style="background:#FDFFB6" aria-label="#FDFFB6"></button><button type="button" class="ste-sw" data-sw="#CAFFBF" style="background:#CAFFBF" aria-label="#CAFFBF"></button><button type="button" class="ste-sw" data-sw="#9BF6FF" style="background:#9BF6FF" aria-label="#9BF6FF"></button><button type="button" class="ste-sw" data-sw="#A0C4FF" style="background:#A0C4FF" aria-label="#A0C4FF"></button><button type="button" class="ste-sw" data-sw="#BDB2FF" style="background:#BDB2FF" aria-label="#BDB2FF"></button><button type="button" class="ste-sw" data-sw="#FFC6FF" style="background:#FFC6FF" aria-label="#FFC6FF"></button><button type="button" class="ste-sw" data-sw="#E2E8F0" style="background:#E2E8F0" aria-label="#E2E8F0"></button><button type="button" class="ste-sw" data-sw="#C7CEEA" style="background:#C7CEEA" aria-label="#C7CEEA"></button></span>
+                        <input type="color" data-opt="mosaicColor" aria-label="가리는 색 직접 고르기">
                     </div>
                     <div class="ste-grp ste-edit-only">
                         <button type="button" class="ste-mini" data-act="mz-undo">되돌리기</button>
@@ -1145,6 +1195,14 @@ function openPreview(items) {
         if (rm) {
             pv.items = pv.items.filter(i => i.key !== rm.dataset.rm);
             if (!pv.items.length) return closePreview(true);
+            return renderStage().catch(err => console.error('[Excerpt] render', err));
+        }
+        const sw = e.target.closest('[data-sw]');
+        if (sw && !pv.busy) {
+            const st = getSettings();
+            st.mosaicColor = sw.dataset.sw;
+            saveSettings();
+            syncOptUi(ov, st);
             return renderStage().catch(err => console.error('[Excerpt] render', err));
         }
         const b = e.target.closest('[data-act]');
@@ -1265,13 +1323,13 @@ async function renderStageCanvas(stage, scaleOverride) {
         const sc = scaleOverride || Math.max(1, Math.min(2, Math.sqrt(14e6 / (STAGE_W * H))));
         const canvas = await h2c(clone, { scale: sc, useCORS: true, backgroundColor: null, logging: false });
         const st = getSettings();
-        const size = parseInt(st.mosaicSize, 10) || 8;
+        const size = parseInt(st.mosaicSize, 10) || 4;
         const c2 = canvas.getContext('2d');
         for (const r of mzRects(clone)) {
             const b = mzBox(r);
             c2.save();
             c2.translate(b.x * sc, b.y * sc);
-            drawMosaic(c2, b.w, b.h, sc, size, st.mosaicColor, st.mosaicMode, b.seed);
+            drawMosaic(c2, b.w, b.h, sc, size, st.mosaicColor, st.mosaicMode, b.seed, r.col);
             c2.restore();
         }
         return { canvas, sc };
@@ -1370,6 +1428,7 @@ function init() {
         const t = setInterval(() => { if (mountUi() || ++tries > 30) clearInterval(t); }, 500);
     }
 
+    import('../../../power-user.js').then(m => { state.pu = m.power_user; }).catch(() => { /* getContext 로 대체 */ });
     console.log('[Excerpt] ready');
 }
 

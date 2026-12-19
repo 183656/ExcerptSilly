@@ -338,3 +338,15 @@
 }
 .ste-pencil.on { background: var(--ste-fill-hi); }
 .ste-opts input[type="color"] { width: 40px; height: 34px; padding: 2px; border: 1px solid var(--SmartThemeBorderColor); border-radius: 8px; background: transparent; cursor: pointer; }
+
+/* v0.1.9: 원본 CSS 그대로 / 모자이크 모양 분리 / 파스텔 팔레트 */
+.ste-panel { border: 0 !important; box-shadow: none !important; background: none !important; }
+.ste-stage .ste-mz { background: none !important; }
+.ste-sec[data-mzmode="pixel"] .ste-for-solid { display: none !important; }
+.ste-sec[data-mzmode="solid"] .ste-for-pixel { display: none !important; }
+.ste-swatches { display: inline-flex; flex-wrap: wrap; gap: 6px; }
+.ste-sw {
+    width: 26px; height: 26px; padding: 0; border-radius: 50%; cursor: pointer;
+    border: 2px solid transparent; box-shadow: 0 0 0 1px var(--SmartThemeBorderColor);
+}
+.ste-sw.on { border-color: var(--SmartThemeBodyColor); }
