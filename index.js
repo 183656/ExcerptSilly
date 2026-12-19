@@ -1,4 +1,4 @@
-/* Excerpt (발췌) – SillyTavern extension  v0.1.0
+/* Excerpt (발췌) – SillyTavern extension  v0.1.1
  *
  * 원칙: 원본 채팅 / 원본 테마는 절대 수정하지 않는다.
  *  - 채팅은 "읽기만" 한다 (선택 영역 복제)
@@ -23,10 +23,9 @@ const state = {
     float: null,
     basket: [],      // "+" 로 쌓아둔 구간들
     snap: null,      // 현재 드래그한 구간 스냅샷 { segs, rect }
-    pressing: false,
-    dragging: false,
+    pressUntil: 0,   // 플로팅 버튼을 누른 직후에는 선택 갱신을 잠깐 쉰다 (시간 기반이라 "고착" 불가)
+    mouseDown: false,
     selTimer: 0,
-    pressTimer: 0,
     preview: null,
 };
 
@@ -141,6 +140,9 @@ function mergeSegs(a, b) {
 function renderFloat() {
     const f = state.float;
     const n = state.basket.length;
+    const sig = (state.snap ? 's' : 't') + n;
+    if (f.dataset.sig === sig) return;
+    f.dataset.sig = sig;
     if (state.snap) {
         f.innerHTML =
             `<button class="ste-btn ste-main" data-act="now"><i class="fa-solid fa-image"></i> 발췌</button>` +
@@ -188,6 +190,7 @@ function placeFloat(rect) {
 function updateFloat() {
     const f = state.float;
     if (!f) return;
+    refreshPanel();
     if (state.preview || (!state.snap && !state.basket.length)) {
         f.style.display = 'none';
         return;
@@ -199,8 +202,11 @@ function updateFloat() {
 function onSel(delay = 150) {
     clearTimeout(state.selTimer);
     state.selTimer = setTimeout(() => {
-        if (state.pressing || state.dragging || state.preview) return;
-        state.snap = snapshotSelection();
+        if (state.preview) return;
+        const wait = state.pressUntil - Date.now();
+        if (wait > 0) { onSel(wait + 50); return; }
+        if (state.mouseDown) return;
+        try { state.snap = snapshotSelection(); } catch (e) { console.error('[Excerpt] selection', e); state.snap = null; }
         updateFloat();
     }, delay);
 }
@@ -213,26 +219,96 @@ function onFloatClick(e) {
     const b = e.target.closest('[data-act]');
     if (!b) return;
     const act = b.dataset.act;
-    const segs = state.snap?.segs || [];
+    try {
+        const segs = state.snap?.segs || snapshotSelection()?.segs || [];
 
-    if (act === 'add') {
-        state.basket = mergeSegs(state.basket, segs);
-        toast('success', `구간을 추가했어요 (${state.basket.length}개)`);
-    } else if (act === 'now') {
-        const items = mergeSegs(state.basket, segs);
+        if (act === 'add') {
+            if (!segs.length) return toast('warning', '선택된 글이 없어요');
+            state.basket = mergeSegs(state.basket, segs);
+            toast('success', `구간을 추가했어요 (${state.basket.length}개)`);
+        } else if (act === 'now') {
+            const items = mergeSegs(state.basket, segs);
+            if (!items.length) return toast('warning', '선택된 글이 없어요');
+            clearSelection();
+            state.snap = null;
+            openPreview(items);
+            return;
+        } else if (act === 'open') {
+            openPreview([...state.basket]);
+            return;
+        } else if (act === 'clear') {
+            state.basket = [];
+        }
         clearSelection();
         state.snap = null;
-        openPreview(items);
-        return;
-    } else if (act === 'open') {
-        openPreview([...state.basket]);
-        return;
-    } else if (act === 'clear') {
-        state.basket = [];
+        updateFloat();
+    } catch (err) {
+        console.error('[Excerpt]', err);
+        toast('error', '발췌 오류: ' + (err?.message || err));
     }
+}
+
+/* ---------- 확장 메뉴 / 설정 패널 ---------- */
+function refreshPanel() {
+    const c = $('#excerpt_count');
+    if (c) c.textContent = state.basket.length;
+}
+
+function openFromMenu() {
+    const items = mergeSegs(state.basket, state.snap?.segs || []);
+    if (!items.length) return toast('info', '먼저 채팅 글을 드래그해서 ＋ 로 구간을 추가하세요');
     clearSelection();
     state.snap = null;
-    updateFloat();
+    try { openPreview(items); } catch (err) { console.error('[Excerpt]', err); toast('error', '발췌 오류: ' + (err?.message || err)); }
+}
+
+function mountUi() {
+    const host = $('#extensions_settings2') || $('#extensions_settings');
+    if (host && !$('#excerpt_settings')) {
+        const s = getSettings();
+        const box = el('div', '', `
+            <div id="excerpt_settings" class="extension_container">
+                <div class="inline-drawer">
+                    <div class="inline-drawer-toggle inline-drawer-header">
+                        <b>발췌 (Excerpt)</b>
+                        <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
+                    </div>
+                    <div class="inline-drawer-content">
+                        <small>채팅 글을 드래그하면 [발췌] [＋] 버튼이 떠요.</small>
+                        <label class="checkbox_label"><input type="checkbox" id="excerpt_opt_window"><span>메시지창 디자인 (기본)</span></label>
+                        <label class="checkbox_label"><input type="checkbox" id="excerpt_opt_topbar"><span>상단바 디자인 (기본)</span></label>
+                        <div>모아둔 구간: <b id="excerpt_count">0</b>개</div>
+                        <div class="flex-container">
+                            <div id="excerpt_open" class="menu_button menu_button_icon"><i class="fa-solid fa-image"></i><span>발췌 열기</span></div>
+                            <div id="excerpt_clear" class="menu_button menu_button_icon"><i class="fa-solid fa-xmark"></i><span>비우기</span></div>
+                        </div>
+                        <small>v0.1.1</small>
+                    </div>
+                </div>
+            </div>`);
+        host.appendChild(box.firstElementChild);
+        const w = $('#excerpt_opt_window'), t = $('#excerpt_opt_topbar');
+        w.checked = !!s.useWindow;
+        t.checked = !!s.includeTopbar;
+        w.addEventListener('change', () => { getSettings().useWindow = w.checked; saveSettings(); });
+        t.addEventListener('change', () => { getSettings().includeTopbar = t.checked; saveSettings(); });
+        $('#excerpt_open').addEventListener('click', openFromMenu);
+        $('#excerpt_clear').addEventListener('click', () => { state.basket = []; updateFloat(); });
+        refreshPanel();
+    }
+
+    const menu = $('#extensionsMenu');
+    if (menu && !$('#excerpt_wand_container')) {
+        const item = el('div', 'extension_container interactable', `
+            <div id="excerpt_wand_open" class="list-group-item flex-container flexGap5 interactable" tabindex="0" role="listitem">
+                <div class="fa-solid fa-image extensionsMenuExtensionButton"></div>
+                <span>발췌</span>
+            </div>`);
+        item.id = 'excerpt_wand_container';
+        item.addEventListener('click', openFromMenu);
+        menu.appendChild(item);
+    }
+    return !!($('#excerpt_settings') && $('#excerpt_wand_container'));
 }
 
 /* ---------- 배경 / 블러 굽기 ---------- */
@@ -459,19 +535,19 @@ function openPreview(items) {
     document.body.appendChild(ov);
 
     const pv = {
-        items: [...items], saved: false, token: 0, busy: false,
+        items: [...items], saved: false, token: 0, busy: false, openedAt: Date.now(),
         dom: { ov, scroll: $('.ste-scroll', ov), fitEl: $('.ste-fit', ov), scale: $('.ste-scale', ov), stage: $('.ste-stage', ov) },
     };
     state.preview = pv;
     ov.querySelectorAll('[data-opt]').forEach(i => { i.checked = !!s[i.dataset.opt]; });
 
     ov.addEventListener('click', e => {
-        if (e.target === ov) return closePreview(true);
+        if (e.target === ov) return Date.now() - pv.openedAt > 500 ? closePreview(true) : undefined;
         const rm = e.target.closest('[data-rm]');
         if (rm) {
             pv.items = pv.items.filter(i => i.key !== rm.dataset.rm);
             if (!pv.items.length) return closePreview(true);
-            return renderStage();
+            return renderStage().catch(err => console.error('[Excerpt] render', err));
         }
         const b = e.target.closest('[data-act]');
         if (!b || pv.busy) return;
@@ -489,13 +565,16 @@ function openPreview(items) {
         if (!o) return;
         getSettings()[o.dataset.opt] = o.checked;
         saveSettings();
-        renderStage();
+        renderStage().catch(err => console.error('[Excerpt] render', err));
     });
     pv.onKey = e => { if (e.key === 'Escape') closePreview(true); };
     document.addEventListener('keydown', pv.onKey);
 
     updateFloat();
-    renderStage();
+    renderStage().catch(err => {
+        console.error('[Excerpt] render', err);
+        toast('error', '미리보기 오류: ' + (err?.message || err));
+    });
 }
 
 function closePreview(discard) {
@@ -605,21 +684,31 @@ function init() {
     state.float = f;
 
     f.addEventListener('mousedown', e => e.preventDefault()); // 데스크톱: 클릭해도 선택 유지
-    f.addEventListener('pointerdown', () => { state.pressing = true; clearTimeout(state.pressTimer); });
-    const rel = () => { clearTimeout(state.pressTimer); state.pressTimer = setTimeout(() => { state.pressing = false; }, 500); };
-    f.addEventListener('pointerup', rel);
-    f.addEventListener('pointercancel', rel);
+    const press = () => { state.pressUntil = Date.now() + 800; };
+    ['pointerdown', 'pointerup', 'touchstart', 'touchend'].forEach(t => f.addEventListener(t, press, { passive: true }));
     f.addEventListener('click', onFloatClick);
 
     document.addEventListener('selectionchange', () => onSel());
+
+    // 마우스 드래그 중에는 버튼을 띄우지 않는다. (놓침 방지: 여러 이벤트로 반드시 해제)
     document.addEventListener('pointerdown', e => {
-        if (e.pointerType === 'mouse' && e.target.closest?.('#chat')) state.dragging = true;
+        state.mouseDown = e.pointerType === 'mouse' && !!(e.buttons & 1) && !!e.target.closest?.('#chat');
     }, true);
-    document.addEventListener('pointerup', () => {
-        if (state.dragging) { state.dragging = false; onSel(30); }
-    }, true);
+    const up = () => { if (state.mouseDown) { state.mouseDown = false; onSel(30); } };
+    ['pointerup', 'pointercancel', 'mouseup', 'dragend'].forEach(t => document.addEventListener(t, up, true));
+    document.addEventListener('pointermove', e => {
+        if (state.mouseDown && e.pointerType === 'mouse' && !(e.buttons & 1)) up();
+    }, { capture: true, passive: true });
+    addEventListener('blur', () => { state.mouseDown = false; });
+
     $('#chat')?.addEventListener('scroll', () => { if (state.snap && !isMobile()) onSel(60); }, { passive: true });
-    addEventListener('resize', () => { updateFloat(); if (state.preview) fit(); });
+    addEventListener('resize', () => { if (state.float) { state.float.dataset.sig = ''; } updateFloat(); if (state.preview) fit(); });
+
+    // 확장 설정 패널 / 요술봉 메뉴 (DOM 준비가 늦을 수 있어 재시도)
+    let tries = 0;
+    if (!mountUi()) {
+        const t = setInterval(() => { if (mountUi() || ++tries > 30) clearInterval(t); }, 500);
+    }
 
     console.log('[Excerpt] ready');
 }
