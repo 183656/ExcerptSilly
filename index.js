@@ -1022,7 +1022,7 @@ async function renderStage() {
         if (tb) content.appendChild(tb);
     }
     const body = el('div', 'ste-body');
-    const panel = el('div', 'ste-panel', '<div class="ste-blurlayer"></div>');
+    const panel = el('div', 'ste-panel');
     const liveChat = $('#chat');
     panel.style.borderRadius = s.useWindow && liveChat ? getComputedStyle(liveChat).borderRadius : '0';
     const { root: chatRoot, chatBox } = buildChatTree(!!s.useWindow);
