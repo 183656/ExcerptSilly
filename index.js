@@ -8,7 +8,9 @@
 
 const KEY = 'excerpt';
 const STAGE_W = 480; // 발췌 이미지의 기준 가로 폭(px)
-const DEFAULTS = { useWindow: true, includeTopbar: false };
+const DEFAULTS = { useWindow: true, includeTopbar: false, includeSendbar: false };
+// CSS 파일이 덮어써지거나 일부 속성(inset 등)이 안 먹는 환경에서도 창이 보이도록 핵심 배치는 인라인으로 건다
+const OV_STYLE = 'position:fixed;left:0;top:0;right:0;bottom:0;z-index:100000;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.65);';
 
 const ALLOWED = new Set(['P', 'BR', 'EM', 'I', 'STRONG', 'B', 'Q', 'U', 'S', 'DEL', 'CODE', 'PRE', 'BLOCKQUOTE', 'SPAN', 'UL', 'OL', 'LI', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'HR', 'SUB', 'SUP', 'MARK', 'SMALL']);
 const DROP = new Set(['SCRIPT', 'STYLE', 'IFRAME', 'IMG', 'VIDEO', 'AUDIO', 'SVG', 'OBJECT', 'EMBED', 'BUTTON', 'INPUT', 'TEXTAREA', 'SELECT', 'FORM', 'LINK', 'META', 'CANVAS']);
@@ -117,7 +119,7 @@ function snapshotSelection() {
         const offset = pre.toString().length;
         segs.push({
             key: `${mesId}:${offset}:${text.length}`,
-            mesId, offset, isUser,
+            mesId, offset, isUser, text,
             name: mes.getAttribute('ch_name') || $('.name_text', mes)?.textContent?.trim() || (isUser ? 'User' : 'Character'),
             avatar: $('.avatar img', mes)?.src || '',
             html: sanitize(holder),
@@ -140,16 +142,18 @@ function mergeSegs(a, b) {
 function renderFloat() {
     const f = state.float;
     const n = state.basket.length;
-    const sig = (state.snap ? 's' : 't') + n;
+    const total = state.snap ? mergeSegs(state.basket, state.snap.segs).length : n;
+    const sig = `${state.snap ? 's' : 't'}${n}:${total}`;
     if (f.dataset.sig === sig) return;
     f.dataset.sig = sig;
+    const list = n ? `<button class="ste-btn ste-list" data-act="list" aria-label="모아둔 구간 보기"><i class="fa-solid fa-list"></i></button>` : '';
     if (state.snap) {
         f.innerHTML =
-            `<button class="ste-btn ste-main" data-act="now"><i class="fa-solid fa-image"></i> 발췌</button>` +
-            `<button class="ste-btn ste-add" data-act="add" aria-label="구간 추가"><i class="fa-solid fa-plus"></i>${n ? `<b>${n}</b>` : ''}</button>`;
+            `<button class="ste-btn ste-main" data-act="now"><i class="fa-solid fa-image"></i> 발췌${total > 1 ? ` · ${total}` : ''}</button>` +
+            `<button class="ste-btn ste-add" data-act="add" aria-label="구간 추가"><i class="fa-solid fa-plus"></i>${n ? `<b>${n}</b>` : ''}</button>` + list;
     } else {
         f.innerHTML =
-            `<button class="ste-btn ste-main" data-act="open"><i class="fa-solid fa-image"></i> 발췌 · ${n}</button>` +
+            `<button class="ste-btn ste-main" data-act="open"><i class="fa-solid fa-image"></i> 발췌 · ${n}</button>` + list +
             `<button class="ste-btn ste-x" data-act="clear" aria-label="비우기"><i class="fa-solid fa-xmark"></i></button>`;
     }
 }
@@ -226,9 +230,13 @@ function onFloatClick(e) {
             if (!segs.length) return toast('warning', '선택된 글이 없어요');
             state.basket = mergeSegs(state.basket, segs);
             toast('success', `구간을 추가했어요 (${state.basket.length}개)`);
+        } else if (act === 'list') {
+            openBasketList();
+            return;
         } else if (act === 'now') {
             const items = mergeSegs(state.basket, segs);
             if (!items.length) return toast('warning', '선택된 글이 없어요');
+            toast('info', `미리보기를 여는 중… (${items.length}개 구간)`);
             clearSelection();
             state.snap = null;
             openPreview(items);
@@ -246,6 +254,44 @@ function onFloatClick(e) {
         console.error('[Excerpt]', err);
         toast('error', '발췌 오류: ' + (err?.message || err));
     }
+}
+
+/* ---------- 모아둔 구간 목록 (개별 빼기) ---------- */
+function openBasketList() {
+    $('.ste-listov')?.remove();
+    if (!state.basket.length) return;
+    const ov = el('div', 'ste-overlay ste-listov');
+    ov.style.cssText = OV_STYLE;
+    const openedAt = Date.now();
+    const close = () => ov.remove();
+    const draw = () => {
+        const rows = state.basket.map(sg => {
+            const t = (sg.text || '').replace(/\s+/g, ' ').trim();
+            return `<div class="ste-row"><div class="ste-row-text"><b>${esc(sg.name)}</b><span>${esc(t.length > 48 ? t.slice(0, 48) + '…' : t)}</span></div>` +
+                `<button type="button" class="ste-icon" data-rm="${esc(sg.key)}" aria-label="이 구간 빼기"><i class="fa-solid fa-xmark"></i></button></div>`;
+        }).join('');
+        ov.innerHTML = `<div class="ste-dialog ste-small">
+            <div class="ste-head"><span class="ste-title"><i class="fa-solid fa-list"></i> 모아둔 구간 (${state.basket.length})</span>
+            <button type="button" class="ste-icon" data-act="close" aria-label="닫기"><i class="fa-solid fa-xmark"></i></button></div>
+            <div class="ste-list">${rows}</div>
+            <div class="ste-actions"><button type="button" data-act="clearall">모두 비우기</button><button type="button" class="ste-primary" data-act="close">닫기</button></div>
+        </div>`;
+    };
+    ov.addEventListener('click', e => {
+        if (e.target === ov) { if (Date.now() - openedAt > 400) close(); return; }
+        const rm = e.target.closest('[data-rm]');
+        if (rm) {
+            state.basket = state.basket.filter(x => x.key !== rm.dataset.rm);
+            updateFloat();
+            return state.basket.length ? draw() : close();
+        }
+        const a = e.target.closest('[data-act]');
+        if (!a) return;
+        if (a.dataset.act === 'clearall') { state.basket = []; updateFloat(); }
+        close();
+    });
+    draw();
+    document.body.appendChild(ov);
 }
 
 /* ---------- 확장 메뉴 / 설정 패널 ---------- */
@@ -270,26 +316,31 @@ function mountUi() {
             <div id="excerpt_settings" class="extension_container">
                 <div class="inline-drawer">
                     <div class="inline-drawer-toggle inline-drawer-header">
-                        <b>발췌 (Excerpt)</b>
+                        <b>Excerpt SL</b>
                         <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
                     </div>
                     <div class="inline-drawer-content">
                         <small>채팅 글을 드래그하면 [발췌] [＋] 버튼이 떠요.</small>
                         <label class="checkbox_label"><input type="checkbox" id="excerpt_opt_window"><span>메시지창 디자인 (기본)</span></label>
-                        <label class="checkbox_label"><input type="checkbox" id="excerpt_opt_topbar"><span>상단바 디자인 (기본)</span></label>
+                        <label class="checkbox_label"><input type="checkbox" id="excerpt_opt_topbar"><span>상단바 디자인</span></label>
+                        <label class="checkbox_label"><input type="checkbox" id="excerpt_opt_sendbar"><span>하단 메시지창 디자인</span></label>
                         <div>모아둔 구간: <b id="excerpt_count">0</b>개</div>
                         <div class="flex-container">
                             <div id="excerpt_open" class="menu_button menu_button_icon"><i class="fa-solid fa-image"></i><span>발췌 열기</span></div>
+                            <div id="excerpt_list" class="menu_button menu_button_icon"><i class="fa-solid fa-list"></i><span>구간 보기</span></div>
                             <div id="excerpt_clear" class="menu_button menu_button_icon"><i class="fa-solid fa-xmark"></i><span>비우기</span></div>
                         </div>
-                        <small>v0.1.1</small>
+                        <small>v0.1.2</small>
                     </div>
                 </div>
             </div>`);
         host.appendChild(box.firstElementChild);
-        const w = $('#excerpt_opt_window'), t = $('#excerpt_opt_topbar');
+        const w = $('#excerpt_opt_window'), t = $('#excerpt_opt_topbar'), b = $('#excerpt_opt_sendbar');
         w.checked = !!s.useWindow;
         t.checked = !!s.includeTopbar;
+        b.checked = !!s.includeSendbar;
+        b.addEventListener('change', () => { getSettings().includeSendbar = b.checked; saveSettings(); });
+        $('#excerpt_list').addEventListener('click', openBasketList);
         w.addEventListener('change', () => { getSettings().useWindow = w.checked; saveSettings(); });
         t.addEventListener('change', () => { getSettings().includeTopbar = t.checked; saveSettings(); });
         $('#excerpt_open').addEventListener('click', openFromMenu);
@@ -431,6 +482,21 @@ function buildTopbar() {
     return wrap;
 }
 
+function buildSendbar() {
+    const src = $('#send_form');
+    if (!src) return null;
+    const wrap = el('div', 'ste-sendbar');
+    wrap.style.borderRadius = getComputedStyle(src).borderRadius;
+    wrap.appendChild(el('div', 'ste-blurlayer'));
+    // 복제본이므로 원본 입력창은 그대로. 작성 중인 글은 절대 가져오지 않는다.
+    const c = src.cloneNode(true);
+    c.querySelectorAll('#qr--bar, #qr--popout, #extensionsMenu, #options, #file_form, script').forEach(n => n.remove());
+    c.querySelectorAll('textarea').forEach(t => { t.value = ''; t.textContent = ''; });
+    c.setAttribute('inert', '');
+    wrap.appendChild(c);
+    return wrap;
+}
+
 function renderCards(root, items) {
     const groups = [];
     for (const it of items) {
@@ -488,6 +554,10 @@ async function renderStage() {
     body.appendChild(panel);
     content.appendChild(body);
     renderCards(chat, pv.items);
+    if (s.includeSendbar) {
+        const sb = buildSendbar();
+        if (sb) body.appendChild(sb);
+    }
 
     fit();
     await document.fonts?.ready;
@@ -513,6 +583,7 @@ function openPreview(items) {
     const s = getSettings();
 
     const ov = el('div', 'ste-overlay');
+    ov.style.cssText = OV_STYLE;
     ov.setAttribute('role', 'dialog');
     ov.setAttribute('aria-modal', 'true');
     ov.innerHTML = `
@@ -525,6 +596,7 @@ function openPreview(items) {
             <div class="ste-opts">
                 <label><input type="checkbox" data-opt="useWindow"> 메시지창 디자인</label>
                 <label><input type="checkbox" data-opt="includeTopbar"> 상단바 디자인</label>
+                <label><input type="checkbox" data-opt="includeSendbar"> 하단 메시지창 디자인</label>
             </div>
             <div class="ste-actions">
                 <button type="button" data-act="more"><i class="fa-solid fa-plus"></i> 더 추가</button>
@@ -539,6 +611,13 @@ function openPreview(items) {
         dom: { ov, scroll: $('.ste-scroll', ov), fitEl: $('.ste-fit', ov), scale: $('.ste-scale', ov), stage: $('.ste-stage', ov) },
     };
     state.preview = pv;
+    requestAnimationFrame(() => {
+        if (state.preview !== pv) return;
+        const r = ov.getBoundingClientRect();
+        if (r.width < 10 || r.height < 10 || r.top > innerHeight) {
+            toast('error', `미리보기 창이 화면에 나타나지 못했어요 (${Math.round(r.width)}×${Math.round(r.height)}, top ${Math.round(r.top)})`);
+        }
+    });
     ov.querySelectorAll('[data-opt]').forEach(i => { i.checked = !!s[i.dataset.opt]; });
 
     ov.addEventListener('click', e => {

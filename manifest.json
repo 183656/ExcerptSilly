@@ -1,11 +1,11 @@
 {
-    "display_name": "Excerpt (발췌)",
+    "display_name": "Excerpt SL",
     "loading_order": 50,
     "requires": [],
     "optional": [],
     "js": "index.js",
     "css": "style.css",
     "author": "excerpt",
-    "version": "0.1.1",
+    "version": "0.1.2",
     "homePage": ""
 }

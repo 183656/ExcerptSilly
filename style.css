@@ -223,3 +223,20 @@
     .ste-overlay { padding: 0; }
     .ste-dialog { width: 100%; height: 100%; border-radius: 0; border-width: 0; }
 }
+
+/* 모아둔 구간 목록 / 하단 메시지창 */
+.ste-small { width: min(420px, 100%); height: auto !important; max-height: 85vh; border-radius: 14px !important; border-width: 1px !important; }
+.ste-list { flex: 1; overflow: auto; padding: 6px 12px; }
+.ste-row { display: flex; align-items: center; gap: 8px; padding: 8px 0; border-bottom: 1px solid var(--SmartThemeBorderColor); }
+.ste-row:last-child { border-bottom: 0; }
+.ste-row-text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.ste-row-text span { opacity: .7; font-size: .9em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ste-small .ste-actions { padding-top: 10px; }
+.ste-sendbar { position: relative; margin-top: 10px; overflow: hidden; }
+.ste-sendbar #send_form {
+    position: relative !important;
+    width: 100% !important;
+    max-width: none !important;
+    margin: 0 !important;
+    pointer-events: none;
+}
