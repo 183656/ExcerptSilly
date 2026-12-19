@@ -12,11 +12,11 @@ const DEFAULTS = {
     useWindow: true, includeTopbar: false, includeSendbar: false,
     showCharName: true, showCharAvatar: true, showUserName: true, showUserAvatar: true,
     gapStyle: 'dots', gapCustom: '',
-    radius: 'soft',
+    radius: 'soft', radiusCustom: '24',
     replaceOn: true, rules: [{ find: '@persona', repl: '@user' }], findWords: [], replWords: [],
     mosaicSize: '8',
 };
-const FRAME_RADIUS = { square: 0, soft: 16, round: 44 }; // 발췌 이미지 전체 모서리
+const FRAME_RADIUS = { square: 0, soft: 16 }; // 발췌 이미지 전체 모서리 (custom 은 직접 입력)
 // CSS 파일이 덮어써지거나 일부 속성(inset 등)이 안 먹는 환경에서도 창이 보이도록 핵심 배치는 인라인으로 건다
 const OV_STYLE = 'position:fixed!important;left:0!important;top:0!important;margin:0!important;transform:none!important;z-index:100000!important;display:flex!important;box-sizing:border-box;align-items:center;justify-content:center;background:rgba(0,0,0,.65);';
 
@@ -57,7 +57,7 @@ function getSettings() {
     const s = (store[KEY] ??= {});
     for (const [k, v] of Object.entries(DEFAULTS)) if (s[k] === undefined) s[k] = typeof v === 'object' ? structuredClone(v) : v;
     for (const k of ['rules', 'findWords', 'replWords']) if (!Array.isArray(s[k])) s[k] = structuredClone(DEFAULTS[k]);
-    if (!(s.radius in FRAME_RADIUS)) s.radius = 'soft'; // 이전 버전의 'auto' 정리
+    if (!['square', 'soft', 'custom'].includes(s.radius)) s.radius = 'soft'; // 이전 버전 값 정리
     return s;
 }
 const saveSettings = () => ctx()?.saveSettingsDebounced?.();
@@ -359,7 +359,7 @@ function mountUi() {
                             <div id="excerpt_list" class="menu_button menu_button_icon"><i class="fa-solid fa-list"></i><span>구간 보기</span></div>
                             <div id="excerpt_clear" class="menu_button menu_button_icon"><i class="fa-solid fa-xmark"></i><span>비우기</span></div>
                         </div>
-                        <small>v0.1.6</small>
+                        <small>v0.1.7</small>
                     </div>
                 </div>
             </div>`);
@@ -538,6 +538,10 @@ function buildChatTree() {
     chatBox.style.setProperty('padding', '4px 0', 'important');
     return { root: live ? wrapAncestors(live, chatBox) : chatBox, chatBox };
 }
+function frameRadiusPx(s) {
+    if (s.radius === 'custom') return Math.max(0, Math.min(240, parseInt(s.radiusCustom, 10) || 0));
+    return FRAME_RADIUS[s.radius] ?? 0;
+}
 function gapHtml(s) {
     switch (s.gapStyle) {
         case 'line': return '<div class="ste-gap ste-gap-line"></div>';
@@ -561,23 +565,30 @@ function fixFont(stage) {
 }
 
 /* ---------- 단어 치환 (발췌 결과물에서만 적용, 원본 채팅은 그대로) ---------- */
-function resolveFind(v) {
+function speakerNames(items, isUser) {
+    const set = new Set();
     const c = ctx();
-    if (v === '@persona') return c?.name1 || '';
-    if (v === '@char') return c?.name2 || '';
-    return typeof v === 'string' && v.startsWith('c:') ? v.slice(2) : '';
+    const base = isUser ? c?.name1 : c?.name2;
+    if (base) set.add(base);
+    (items || []).forEach(it => { if (it.isUser === isUser && it.name) set.add(it.name); });
+    return [...set].filter(n => n.trim());
+}
+function resolveFind(v, items) {
+    if (v === '@persona') return speakerNames(items, true);
+    if (v === '@char') return speakerNames(items, false);
+    return typeof v === 'string' && v.startsWith('c:') ? [v.slice(2)] : [];
 }
 function resolveRepl(v) {
     if (v === '@user') return '{{user}}';
     if (v === '@char') return '{{char}}';
     return typeof v === 'string' && v.startsWith('c:') ? v.slice(2) : '';
 }
-function buildReplacer(s) {
+function buildReplacer(s, items) {
     if (!s.replaceOn) return null;
     const map = new Map();
     for (const r of s.rules || []) {
-        const f = resolveFind(r.find), t = resolveRepl(r.repl);
-        if (f && f !== t && !map.has(f)) map.set(f, t);
+        const t = resolveRepl(r.repl);
+        for (const f of resolveFind(r.find, items)) if (f && f !== t && !map.has(f)) map.set(f, t);
     }
     if (!map.size) return null;
     // 한 번에 치환해서 A→B, B→C 처럼 연쇄로 바뀌지 않게 한다
@@ -591,12 +602,13 @@ function replaceTextNodes(root, fn) {
     while (w.nextNode()) nodes.push(w.currentNode);
     nodes.forEach(n => { const v = fn(n.nodeValue); if (v !== n.nodeValue) n.nodeValue = v; });
 }
-function ruleOptions(kind, current) {
-    const st = getSettings(), c = ctx();
+function ruleOptions(kind, current, items) {
+    const st = getSettings();
     const opts = [];
     if (kind === 'find') {
-        opts.push(['@persona', `페르소나 이름${c?.name1 ? ` (${c.name1})` : ''}`]);
-        opts.push(['@char', `캐릭터 이름${c?.name2 ? ` (${c.name2})` : ''}`]);
+        const nm = (v) => { const n = resolveFind(v, items); return n.length ? n.join(', ') : '감지 안 됨'; };
+        opts.push(['@persona', `페르소나 이름 (${nm('@persona')})`]);
+        opts.push(['@char', `캐릭터 이름 (${nm('@char')})`]);
         st.findWords.forEach(w => opts.push(['c:' + w, w]));
     } else {
         opts.push(['@user', '{{user}}']);
@@ -617,8 +629,8 @@ function renderRulesUi(ov) {
         const inputRow = pv.ruleInput && pv.ruleInput.i === i
             ? `<div class="ste-rule-input"><input type="text" data-ri maxlength="40" placeholder="${pv.ruleInput.kind === 'find' ? '찾을 단어' : '바꿀 단어'}">` +
               `<button type="button" class="ste-mini" data-act="rule-ok">추가</button><button type="button" class="ste-mini" data-act="rule-cancel">취소</button></div>` : '';
-        return `<div class="ste-rule"><select data-rf="${i}">${ruleOptions('find', r.find)}</select>${del('find', i, r.find)}` +
-            `<span class="ste-arrow">→</span><select data-rr="${i}">${ruleOptions('repl', r.repl)}</select>${del('repl', i, r.repl)}` +
+        return `<div class="ste-rule"><select data-rf="${i}">${ruleOptions('find', r.find, pv.items)}</select>${del('find', i, r.find)}` +
+            `<span class="ste-arrow">→</span><select data-rr="${i}">${ruleOptions('repl', r.repl, pv.items)}</select>${del('repl', i, r.repl)}` +
             `<button type="button" class="ste-mini" data-act="rmrule" data-i="${i}" aria-label="규칙 삭제"><i class="fa-solid fa-xmark"></i></button></div>${inputRow}`;
     }).join('') || '<small>규칙이 없어요. ＋ 규칙 추가를 눌러주세요.</small>';
     $('[data-ri]', box)?.focus();
@@ -900,10 +912,7 @@ function renderCards(root, items, s, opt = {}) {
         const mes = el('div', 'mes ste-mes');
         mes.setAttribute('is_user', String(g.isUser));
         mes.setAttribute('ch_name', rep(g.name));
-        if (showAv) {
-            // 사진을 가장자리에서 살짝 안쪽으로
-            mes.style.setProperty('padding-left', basePad + 8 + 'px', 'important');
-        } else {
+        if (!showAv) {
             // 사진이 없으면 글이 가장자리에 붙어 보이므로 좌우 여백을 조금 더 준다
             mes.style.setProperty('padding-left', basePad + 10 + 'px', 'important');
             mes.style.setProperty('padding-right', basePad + 10 + 'px', 'important');
@@ -913,7 +922,7 @@ function renderCards(root, items, s, opt = {}) {
             `<button type="button" class="ste-rm ste-noexport" data-rm="${esc(p.key)}" aria-label="이 구간 빼기">✕</button></div>`
         ).join('');
         mes.innerHTML =
-            (showAv ? `<div class="mesAvatarWrapper"><div class="avatar"><img src="${esc(g.avatar)}" alt=""></div></div>` : '') +
+            (showAv ? `<div class="mesAvatarWrapper" style="transform:translateX(8px)"><div class="avatar"><img src="${esc(g.avatar)}" alt=""></div></div>` : '') +
             `<div class="mes_block">` +
             (showName ? `<div class="ch_name flex-container"><div class="flex-container alignItemsBaseline"><span class="name_text">${esc(rep(g.name))}</span></div></div>` : '') +
             `<div class="mes_text">${parts}</div></div>`;
@@ -940,7 +949,7 @@ async function renderStage() {
 
     stage.innerHTML = '';
     stage.classList.toggle('ste-nopanel', !s.useWindow);
-    stage.style.setProperty('--ste-radius', (FRAME_RADIUS[s.radius] ?? 0) + 'px');
+    stage.style.setProperty('--ste-radius', frameRadiusPx(s) + 'px');
     stage.appendChild(el('div', 'ste-bg'));
     const content = el('div', 'ste-content');
     stage.appendChild(content);
@@ -955,7 +964,7 @@ async function renderStage() {
     panel.appendChild(chatRoot);
     body.appendChild(panel);
     content.appendChild(body);
-    renderCards(chatBox, pv.items, s, { fn: buildReplacer(s), marks: pv.marks });
+    renderCards(chatBox, pv.items, s, { fn: buildReplacer(s, pv.items), marks: pv.marks });
     if (s.includeSendbar) {
         const sb = buildSendbar(s);
         if (sb) body.appendChild(sb);
@@ -988,6 +997,8 @@ function syncOptUi(ov, s = getSettings()) {
     });
     const c = $('[data-opt="gapCustom"]', ov);
     if (c) c.style.display = s.gapStyle === 'custom' ? '' : 'none';
+    const rc = $('[data-opt="radiusCustom"]', ov);
+    if (rc) rc.style.display = s.radius === 'custom' ? '' : 'none';
 }
 
 function openPreview(items) {
@@ -1037,8 +1048,9 @@ function openPreview(items) {
                     <select data-opt="radius">
                         <option value="square">각지게</option>
                         <option value="soft">살짝 둥글게</option>
-                        <option value="round">완전 둥글게</option>
+                        <option value="custom">직접 입력</option>
                     </select>
+                    <input type="text" inputmode="numeric" data-opt="radiusCustom" maxlength="3" placeholder="px">
                 </div>
                 <details class="ste-sec" open>
                     <summary>단어 치환</summary>
