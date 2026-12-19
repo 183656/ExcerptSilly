@@ -12,10 +12,9 @@ const DEFAULTS = {
     useWindow: true, includeTopbar: false, includeSendbar: false,
     showCharName: true, showCharAvatar: true, showUserName: true, showUserAvatar: true,
     gapStyle: 'dots', gapCustom: '',
-    radius: 'auto',
+    radius: 'soft',
 };
-const PANEL_RADIUS = { square: 0, soft: 12, round: 28 };
-const BAR_RADIUS = { square: 0, soft: 12, round: 999 };
+const FRAME_RADIUS = { square: 0, soft: 16, round: 44 }; // 발췌 이미지 전체 모서리
 // CSS 파일이 덮어써지거나 일부 속성(inset 등)이 안 먹는 환경에서도 창이 보이도록 핵심 배치는 인라인으로 건다
 const OV_STYLE = 'position:fixed!important;left:0!important;top:0!important;margin:0!important;transform:none!important;z-index:100000!important;display:flex!important;box-sizing:border-box;align-items:center;justify-content:center;background:rgba(0,0,0,.65);';
 
@@ -55,6 +54,7 @@ function getSettings() {
     const store = ctx()?.extensionSettings ?? (window.__excerptFallback ??= {});
     const s = (store[KEY] ??= {});
     for (const [k, v] of Object.entries(DEFAULTS)) if (s[k] === undefined) s[k] = v;
+    if (!(s.radius in FRAME_RADIUS)) s.radius = 'soft'; // 이전 버전의 'auto' 정리
     return s;
 }
 const saveSettings = () => ctx()?.saveSettingsDebounced?.();
@@ -171,11 +171,11 @@ function renderFloat() {
     const list = n ? `<button class="ste-btn ste-list" data-act="list" aria-label="모아둔 구간 보기"><i class="fa-solid fa-list"></i></button>` : '';
     if (state.snap) {
         f.innerHTML =
-            `<button class="ste-btn ste-main" data-act="now"><i class="fa-solid fa-image"></i> 발췌${total > 1 ? ` · ${total}` : ''}</button>` +
+            `<button class="ste-btn ste-main" data-act="now" aria-label="발췌"><i class="fa-solid fa-image"></i>${total > 1 ? `<b>${total}</b>` : ''}</button>` +
             `<button class="ste-btn ste-add" data-act="add" aria-label="구간 추가"><i class="fa-solid fa-plus"></i>${n ? `<b>${n}</b>` : ''}</button>` + list;
     } else {
         f.innerHTML =
-            `<button class="ste-btn ste-main" data-act="open"><i class="fa-solid fa-image"></i> 발췌 · ${n}</button>` + list +
+            `<button class="ste-btn ste-main" data-act="open" aria-label="발췌"><i class="fa-solid fa-image"></i><b>${n}</b></button>` + list +
             `<button class="ste-btn ste-x" data-act="clear" aria-label="비우기"><i class="fa-solid fa-xmark"></i></button>`;
     }
 }
@@ -356,7 +356,7 @@ function mountUi() {
                             <div id="excerpt_list" class="menu_button menu_button_icon"><i class="fa-solid fa-list"></i><span>구간 보기</span></div>
                             <div id="excerpt_clear" class="menu_button menu_button_icon"><i class="fa-solid fa-xmark"></i><span>비우기</span></div>
                         </div>
-                        <small>v0.1.4</small>
+                        <small>v0.1.5</small>
                     </div>
                 </div>
             </div>`);
@@ -578,9 +578,8 @@ function buildTopbar() {
 function buildSendbar(s) {
     const src = $('#send_form');
     if (!src) return null;
-    const rm = BAR_RADIUS[s.radius];
     const wrap = el('div', 'ste-sendbar');
-    wrap.style.borderRadius = rm != null ? rm + 'px' : getComputedStyle(src).borderRadius;
+    wrap.style.borderRadius = getComputedStyle(src).borderRadius;
     wrap.appendChild(el('div', 'ste-blurlayer'));
     // 복제본이므로 원본 입력창은 그대로. 작성 중인 글은 절대 가져오지 않는다.
     const c = src.cloneNode(true);
@@ -588,7 +587,6 @@ function buildSendbar(s) {
     c.querySelectorAll('textarea').forEach(t => { t.value = ''; t.textContent = ''; });
     c.setAttribute('inert', '');
     neutralize(c, 'lite');
-    if (rm != null) c.style.setProperty('border-radius', rm + 'px', 'important');
     wrap.appendChild(wrapAncestors(src, c));
     return wrap;
 }
@@ -600,12 +598,19 @@ function renderCards(root, items, s) {
         if (g && g.mesId === it.mesId) g.parts.push(it);
         else groups.push({ ...it, parts: [it] });
     }
+    const liveMes = $('#chat .mes');
+    const basePad = (liveMes && parseFloat(getComputedStyle(liveMes).paddingLeft)) || 14;
     groups.forEach(g => {
         const showAv = g.isUser ? s.showUserAvatar : s.showCharAvatar;
         const showName = g.isUser ? s.showUserName : s.showCharName;
         const mes = el('div', 'mes ste-mes');
         mes.setAttribute('is_user', String(g.isUser));
         mes.setAttribute('ch_name', g.name);
+        if (!showAv) {
+            // 사진이 없으면 글이 가장자리에 붙어 보이므로 좌우 여백을 조금 더 준다
+            mes.style.setProperty('padding-left', basePad + 10 + 'px', 'important');
+            mes.style.setProperty('padding-right', basePad + 10 + 'px', 'important');
+        }
         const parts = g.parts.map((p, i) =>
             `${i ? gapHtml(s) : ''}<div class="ste-part">${p.html}<button type="button" class="ste-rm ste-noexport" data-rm="${esc(p.key)}" aria-label="이 구간 빼기">✕</button></div>`
         ).join('');
@@ -637,8 +642,7 @@ async function renderStage() {
 
     stage.innerHTML = '';
     stage.classList.toggle('ste-nopanel', !s.useWindow);
-    if (s.radius in PANEL_RADIUS) stage.style.setProperty('--ste-radius', PANEL_RADIUS[s.radius] + 'px');
-    else stage.style.removeProperty('--ste-radius');
+    stage.style.setProperty('--ste-radius', (FRAME_RADIUS[s.radius] ?? 0) + 'px');
     stage.appendChild(el('div', 'ste-bg'));
     const content = el('div', 'ste-content');
     stage.appendChild(content);
@@ -726,9 +730,8 @@ function openPreview(items) {
                     </select>
                     <input type="text" data-opt="gapCustom" maxlength="30" placeholder="구분 문구">
                 </div>
-                <div class="ste-grp"><span class="ste-lab">모서리</span>
+                <div class="ste-grp"><span class="ste-lab">전체 모서리</span>
                     <select data-opt="radius">
-                        <option value="auto">테마 기본</option>
                         <option value="square">각지게</option>
                         <option value="soft">살짝 둥글게</option>
                         <option value="round">완전 둥글게</option>

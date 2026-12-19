@@ -260,3 +260,27 @@
 .ste-fontfix .mes_text strong, .ste-fontfix .mes_text span, .ste-fontfix .name_text {
     font-family: var(--ste-font) !important;
 }
+
+/* v0.1.5: 전체 모서리 / 테마색 버튼 */
+.ste-stage { border-radius: var(--ste-radius, 0px); }
+.ste-panel { border-radius: 12px; }
+
+.ste-float, .ste-overlay { --ste-fill: rgba(127, 127, 127, .2); --ste-fill-hi: rgba(127, 127, 127, .34); }
+@supports (background: color-mix(in srgb, red 50%, blue)) {
+    .ste-float, .ste-overlay {
+        --ste-fill: color-mix(in srgb, var(--SmartThemeBodyColor) 14%, transparent);
+        --ste-fill-hi: color-mix(in srgb, var(--SmartThemeBodyColor) 28%, transparent);
+    }
+}
+.ste-btn.ste-main {
+    min-width: 46px;
+    justify-content: center;
+    padding: 0 12px;
+    background: var(--ste-fill);
+    border: 1px solid var(--SmartThemeBorderColor);
+}
+.ste-btn:hover, .ste-btn:active { background: var(--ste-fill-hi); }
+.ste-icon:hover { background: var(--ste-fill-hi); }
+.ste-actions button { background: var(--ste-fill); }
+.ste-actions button.ste-primary { background: var(--ste-fill-hi); }
+.ste-opts select, .ste-opts input[type="text"] { background: var(--ste-fill); }
