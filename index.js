@@ -13,6 +13,8 @@ const DEFAULTS = {
     showCharName: true, showCharAvatar: true, showUserName: true, showUserAvatar: true,
     gapStyle: 'dots', gapCustom: '',
     radius: 'soft',
+    replaceOn: true, rules: [{ find: '@persona', repl: '@user' }], findWords: [], replWords: [],
+    mosaicSize: '8',
 };
 const FRAME_RADIUS = { square: 0, soft: 16, round: 44 }; // 발췌 이미지 전체 모서리
 // CSS 파일이 덮어써지거나 일부 속성(inset 등)이 안 먹는 환경에서도 창이 보이도록 핵심 배치는 인라인으로 건다
@@ -53,7 +55,8 @@ const ctx = () => window.SillyTavern?.getContext?.();
 function getSettings() {
     const store = ctx()?.extensionSettings ?? (window.__excerptFallback ??= {});
     const s = (store[KEY] ??= {});
-    for (const [k, v] of Object.entries(DEFAULTS)) if (s[k] === undefined) s[k] = v;
+    for (const [k, v] of Object.entries(DEFAULTS)) if (s[k] === undefined) s[k] = typeof v === 'object' ? structuredClone(v) : v;
+    for (const k of ['rules', 'findWords', 'replWords']) if (!Array.isArray(s[k])) s[k] = structuredClone(DEFAULTS[k]);
     if (!(s.radius in FRAME_RADIUS)) s.radius = 'soft'; // 이전 버전의 'auto' 정리
     return s;
 }
@@ -356,7 +359,7 @@ function mountUi() {
                             <div id="excerpt_list" class="menu_button menu_button_icon"><i class="fa-solid fa-list"></i><span>구간 보기</span></div>
                             <div id="excerpt_clear" class="menu_button menu_button_icon"><i class="fa-solid fa-xmark"></i><span>비우기</span></div>
                         </div>
-                        <small>v0.1.5</small>
+                        <small>v0.1.6</small>
                     </div>
                 </div>
             </div>`);
@@ -557,6 +560,295 @@ function fixFont(stage) {
     }
 }
 
+/* ---------- 단어 치환 (발췌 결과물에서만 적용, 원본 채팅은 그대로) ---------- */
+function resolveFind(v) {
+    const c = ctx();
+    if (v === '@persona') return c?.name1 || '';
+    if (v === '@char') return c?.name2 || '';
+    return typeof v === 'string' && v.startsWith('c:') ? v.slice(2) : '';
+}
+function resolveRepl(v) {
+    if (v === '@user') return '{{user}}';
+    if (v === '@char') return '{{char}}';
+    return typeof v === 'string' && v.startsWith('c:') ? v.slice(2) : '';
+}
+function buildReplacer(s) {
+    if (!s.replaceOn) return null;
+    const map = new Map();
+    for (const r of s.rules || []) {
+        const f = resolveFind(r.find), t = resolveRepl(r.repl);
+        if (f && f !== t && !map.has(f)) map.set(f, t);
+    }
+    if (!map.size) return null;
+    // 한 번에 치환해서 A→B, B→C 처럼 연쇄로 바뀌지 않게 한다
+    const keys = [...map.keys()].sort((a, b) => b.length - a.length);
+    const re = new RegExp(keys.map(k => k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'g');
+    return text => text.replace(re, m => map.get(m));
+}
+function replaceTextNodes(root, fn) {
+    const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    const nodes = [];
+    while (w.nextNode()) nodes.push(w.currentNode);
+    nodes.forEach(n => { const v = fn(n.nodeValue); if (v !== n.nodeValue) n.nodeValue = v; });
+}
+function ruleOptions(kind, current) {
+    const st = getSettings(), c = ctx();
+    const opts = [];
+    if (kind === 'find') {
+        opts.push(['@persona', `페르소나 이름${c?.name1 ? ` (${c.name1})` : ''}`]);
+        opts.push(['@char', `캐릭터 이름${c?.name2 ? ` (${c.name2})` : ''}`]);
+        st.findWords.forEach(w => opts.push(['c:' + w, w]));
+    } else {
+        opts.push(['@user', '{{user}}']);
+        opts.push(['@char', '{{char}}']);
+        st.replWords.forEach(w => opts.push(['c:' + w, w]));
+    }
+    opts.push(['@new', '＋ 직접 입력하기…']);
+    return opts.map(([v, l]) => `<option value="${esc(v)}"${v === current ? ' selected' : ''}>${esc(l)}</option>`).join('');
+}
+function renderRulesUi(ov) {
+    const pv = state.preview;
+    const box = $('.ste-rules', ov);
+    if (!pv || !box) return;
+    const st = getSettings();
+    const del = (kind, i, val) => (String(val).startsWith('c:')
+        ? `<button type="button" class="ste-mini" data-act="rule-delword" data-i="${i}" data-k="${kind}" aria-label="저장한 단어 삭제"><i class="fa-solid fa-trash-can"></i></button>` : '');
+    box.innerHTML = st.rules.map((r, i) => {
+        const inputRow = pv.ruleInput && pv.ruleInput.i === i
+            ? `<div class="ste-rule-input"><input type="text" data-ri maxlength="40" placeholder="${pv.ruleInput.kind === 'find' ? '찾을 단어' : '바꿀 단어'}">` +
+              `<button type="button" class="ste-mini" data-act="rule-ok">추가</button><button type="button" class="ste-mini" data-act="rule-cancel">취소</button></div>` : '';
+        return `<div class="ste-rule"><select data-rf="${i}">${ruleOptions('find', r.find)}</select>${del('find', i, r.find)}` +
+            `<span class="ste-arrow">→</span><select data-rr="${i}">${ruleOptions('repl', r.repl)}</select>${del('repl', i, r.repl)}` +
+            `<button type="button" class="ste-mini" data-act="rmrule" data-i="${i}" aria-label="규칙 삭제"><i class="fa-solid fa-xmark"></i></button></div>${inputRow}`;
+    }).join('') || '<small>규칙이 없어요. ＋ 규칙 추가를 눌러주세요.</small>';
+    $('[data-ri]', box)?.focus();
+}
+function ruleChanged(sel, kind) {
+    const pv = state.preview, st = getSettings();
+    const i = Number(kind === 'find' ? sel.dataset.rf : sel.dataset.rr);
+    if (sel.value === '@new') {
+        pv.ruleInput = { i, kind };
+    } else if (st.rules[i]) {
+        st.rules[i][kind === 'find' ? 'find' : 'repl'] = sel.value;
+        saveSettings();
+    }
+    renderRulesUi(pv.dom.ov);
+    renderStage().catch(err => console.error('[Excerpt] render', err));
+}
+function ruleAct(act, b) {
+    const pv = state.preview, st = getSettings();
+    const i = Number(b.dataset.i);
+    if (act === 'addrule') st.rules.push({ find: '@persona', repl: '@user' });
+    else if (act === 'rmrule') st.rules.splice(i, 1);
+    else if (act === 'rule-cancel') pv.ruleInput = null;
+    else if (act === 'rule-ok') {
+        const v = ($('[data-ri]', pv.dom.ov)?.value || '').trim();
+        const ri = pv.ruleInput;
+        pv.ruleInput = null;
+        if (v && ri && st.rules[ri.i]) {
+            const list = ri.kind === 'find' ? st.findWords : st.replWords;
+            if (!list.includes(v)) list.push(v);
+            st.rules[ri.i][ri.kind === 'find' ? 'find' : 'repl'] = 'c:' + v;
+        }
+    } else if (act === 'rule-delword') {
+        const kind = b.dataset.k, key = kind === 'find' ? 'find' : 'repl';
+        const word = String(st.rules[i]?.[key] || '').slice(2);
+        const list = kind === 'find' ? st.findWords : st.replWords;
+        const at = list.indexOf(word);
+        if (at >= 0) list.splice(at, 1);
+        st.rules.forEach(r => { if (r[key] === 'c:' + word) r[key] = kind === 'find' ? '@persona' : '@user'; });
+    }
+    saveSettings();
+    renderRulesUi(pv.dom.ov);
+    renderStage().catch(err => console.error('[Excerpt] render', err));
+}
+
+/* ---------- 모자이크 ---------- */
+function allIndexes(hay, needle) {
+    const out = [];
+    if (!needle) return out;
+    let pos = 0, i;
+    while ((i = hay.indexOf(needle, pos)) !== -1) { out.push(i); pos = i + needle.length; }
+    return out;
+}
+function applyMarks(root, marks) {
+    const plain = root.textContent;
+    const ranges = [];
+    for (const m of marks) {
+        const idx = allIndexes(plain, m.text);
+        if (m.all) idx.forEach(i => ranges.push([i, i + m.text.length]));
+        else if (idx[m.nth] !== undefined) ranges.push([idx[m.nth], idx[m.nth] + m.text.length]);
+    }
+    if (!ranges.length) return;
+    ranges.sort((a, b) => a[0] - b[0]);
+    const merged = [];
+    for (const r of ranges) {
+        const last = merged[merged.length - 1];
+        if (last && r[0] <= last[1]) last[1] = Math.max(last[1], r[1]);
+        else merged.push([r[0], r[1]]);
+    }
+    const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    const nodes = [];
+    let off = 0;
+    while (w.nextNode()) {
+        const n = w.currentNode;
+        nodes.push({ n, text: n.nodeValue, s: off, e: off + n.nodeValue.length });
+        off += n.nodeValue.length;
+    }
+    for (const { n, text, s: ns, e: ne } of nodes) {
+        const cuts = merged.filter(r => r[1] > ns && r[0] < ne);
+        if (!cuts.length) continue;
+        const frag = document.createDocumentFragment();
+        let pos = ns;
+        for (const [a, b] of cuts) {
+            const from = Math.max(a, ns), to = Math.min(b, ne);
+            if (from > pos) frag.append(text.slice(pos - ns, from - ns));
+            const sp = document.createElement('span');
+            sp.className = 'ste-mz';
+            sp.textContent = text.slice(from - ns, to - ns);
+            frag.append(sp);
+            pos = to;
+        }
+        if (pos < ne) frag.append(text.slice(pos - ns));
+        n.replaceWith(frag);
+    }
+}
+function buildPart(p, fn, marks) {
+    const d = document.createElement('div');
+    d.innerHTML = p.html;
+    if (fn) replaceTextNodes(d, fn);
+    const mine = marks.filter(m => m.all || m.partKey === p.key);
+    if (mine.length) applyMarks(d, mine);
+    return d.innerHTML;
+}
+function snapshotStageSelection(stage) {
+    const sel = getSelection();
+    if (!sel || !sel.rangeCount || sel.isCollapsed) return null;
+    const range = sel.getRangeAt(0);
+    if (!stage.contains(range.commonAncestorContainer)) return null;
+    const out = [];
+    stage.querySelectorAll('.ste-ptxt').forEach(pt => {
+        if (!range.intersectsNode(pt)) return;
+        const r = document.createRange();
+        r.selectNodeContents(pt);
+        if (range.compareBoundaryPoints(Range.START_TO_START, r) > 0) r.setStart(range.startContainer, range.startOffset);
+        if (range.compareBoundaryPoints(Range.END_TO_END, r) < 0) r.setEnd(range.endContainer, range.endOffset);
+        const raw = r.toString();
+        const text = raw.trim();
+        if (!text) return;
+        const lead = raw.length - raw.trimStart().length;
+        const pre = document.createRange();
+        pre.selectNodeContents(pt);
+        pre.setEnd(r.startContainer, r.startOffset);
+        const start = pre.toString().length + lead;
+        const nth = Math.max(0, allIndexes(pt.textContent, text).indexOf(start));
+        out.push({ partKey: pt.closest('.ste-part')?.dataset.key, text, nth });
+    });
+    return out.length ? out : null;
+}
+function mzRects(stageEl) {
+    const sr = stageEl.getBoundingClientRect();
+    const k = sr.width / STAGE_W || 1;
+    const out = [];
+    stageEl.querySelectorAll('.ste-mz').forEach(sp => {
+        for (const r of sp.getClientRects()) {
+            if (r.width < 1 || r.height < 1) continue;
+            out.push({ x: (r.left - sr.left) / k, y: (r.top - sr.top) / k, w: r.width / k, h: r.height / k });
+        }
+    });
+    return out;
+}
+// 영역을 bs 픽셀 블록의 평균색으로 덮어쓴다 → 원래 글자 픽셀은 이미지에서 사라진다
+function pixelateRegion(canvas, x, y, w, h, bs) {
+    x = Math.max(0, Math.floor(x));
+    y = Math.max(0, Math.floor(y));
+    w = Math.min(canvas.width - x, Math.ceil(w));
+    h = Math.min(canvas.height - y, Math.ceil(h));
+    if (w <= 0 || h <= 0) return;
+    const ctx2 = canvas.getContext('2d');
+    const img = ctx2.getImageData(x, y, w, h);
+    const d = img.data;
+    for (let by = 0; by < h; by += bs) {
+        for (let bx = 0; bx < w; bx += bs) {
+            const ex = Math.min(bx + bs, w), ey = Math.min(by + bs, h);
+            let r = 0, g = 0, b = 0, a = 0, n = 0;
+            for (let yy = by; yy < ey; yy++) for (let xx = bx; xx < ex; xx++) {
+                const i = (yy * w + xx) * 4;
+                r += d[i]; g += d[i + 1]; b += d[i + 2]; a += d[i + 3]; n++;
+            }
+            r = Math.round(r / n); g = Math.round(g / n); b = Math.round(b / n); a = Math.round(a / n);
+            for (let yy = by; yy < ey; yy++) for (let xx = bx; xx < ex; xx++) {
+                const i = (yy * w + xx) * 4;
+                d[i] = r; d[i + 1] = g; d[i + 2] = b; d[i + 3] = a;
+            }
+        }
+    }
+    ctx2.putImageData(img, x, y);
+}
+function showMzBar() {
+    const pv = state.preview;
+    if (!pv) return;
+    const bar = $('.ste-mzbar', pv.dom.ov);
+    const sel = pv.mzSel;
+    bar.classList.toggle('on', !!sel);
+    if (sel) {
+        const t = sel.map(x => x.text).join(' / ');
+        $('.ste-mzbar-text', bar).textContent = '“' + (t.length > 22 ? t.slice(0, 22) + '…' : t) + '”';
+    }
+}
+function updateMzUi() {
+    const pv = state.preview;
+    const c = pv && $('.ste-mzcount', pv.dom.ov);
+    if (c) c.textContent = pv.marks.length ? `${pv.marks.length}곳 가림` : '';
+}
+function mzAct(act) {
+    const pv = state.preview;
+    if (act === 'mz-one' || act === 'mz-all') {
+        const sel = pv.mzSel;
+        if (!sel) return toast('info', '먼저 가릴 글을 드래그해서 선택하세요');
+        for (const m of sel) {
+            if (act === 'mz-all') {
+                if (!pv.marks.some(x => x.all && x.text === m.text)) pv.marks.push({ all: true, text: m.text });
+            } else if (!pv.marks.some(x => !x.all && x.partKey === m.partKey && x.text === m.text && x.nth === m.nth)) {
+                pv.marks.push({ ...m });
+            }
+        }
+        clearSelection();
+        pv.mzSel = null;
+        showMzBar();
+    } else if (act === 'mz-undo') pv.marks.pop();
+    else if (act === 'mz-clear') pv.marks = [];
+    updateMzUi();
+    renderStage().catch(err => console.error('[Excerpt] render', err));
+}
+function scheduleMosaic() {
+    const pv = state.preview;
+    if (!pv) return;
+    clearTimeout(pv.mzTimer);
+    pv.mzTimer = setTimeout(() => refreshMosaic().catch(err => console.error('[Excerpt] mosaic', err)), 250);
+}
+// 미리보기: 글자는 투명 처리해 두고, 실제로 픽셀화된 이미지를 그 위에 덮어서 보여준다
+async function refreshMosaic() {
+    const pv = state.preview;
+    if (!pv) return;
+    const stage = pv.dom.stage;
+    const my = ++pv.mzToken;
+    stage.querySelectorAll('.ste-mzov').forEach(n => n.remove());
+    if (!stage.querySelector('.ste-mz')) return;
+    const { canvas, sc } = await renderStageCanvas(stage, 1.5);
+    if (state.preview !== pv || my !== pv.mzToken) return;
+    for (const r of mzRects(stage)) {
+        const x = r.x - 2, y = r.y - 2, w = r.w + 4, h = r.h + 4;
+        const c = document.createElement('canvas');
+        c.width = Math.ceil(w * sc);
+        c.height = Math.ceil(h * sc);
+        c.className = 'ste-mzov ste-noexport';
+        c.style.cssText = `left:${x}px;top:${y}px;width:${w}px;height:${h}px;`;
+        c.getContext('2d').drawImage(canvas, x * sc, y * sc, w * sc, h * sc, 0, 0, c.width, c.height);
+        stage.appendChild(c);
+    }
+}
+
 function buildTopbar() {
     const bar = $('#top-bar'), holder = $('#top-settings-holder');
     if (!bar && !holder) return null;
@@ -591,7 +883,9 @@ function buildSendbar(s) {
     return wrap;
 }
 
-function renderCards(root, items, s) {
+function renderCards(root, items, s, opt = {}) {
+    const { fn = null, marks = [] } = opt;
+    const rep = t => (fn ? fn(t) : t);
     const groups = [];
     for (const it of items) {
         const g = groups[groups.length - 1];
@@ -605,19 +899,23 @@ function renderCards(root, items, s) {
         const showName = g.isUser ? s.showUserName : s.showCharName;
         const mes = el('div', 'mes ste-mes');
         mes.setAttribute('is_user', String(g.isUser));
-        mes.setAttribute('ch_name', g.name);
-        if (!showAv) {
+        mes.setAttribute('ch_name', rep(g.name));
+        if (showAv) {
+            // 사진을 가장자리에서 살짝 안쪽으로
+            mes.style.setProperty('padding-left', basePad + 8 + 'px', 'important');
+        } else {
             // 사진이 없으면 글이 가장자리에 붙어 보이므로 좌우 여백을 조금 더 준다
             mes.style.setProperty('padding-left', basePad + 10 + 'px', 'important');
             mes.style.setProperty('padding-right', basePad + 10 + 'px', 'important');
         }
         const parts = g.parts.map((p, i) =>
-            `${i ? gapHtml(s) : ''}<div class="ste-part">${p.html}<button type="button" class="ste-rm ste-noexport" data-rm="${esc(p.key)}" aria-label="이 구간 빼기">✕</button></div>`
+            `${i ? gapHtml(s) : ''}<div class="ste-part" data-key="${esc(p.key)}"><div class="ste-ptxt">${buildPart(p, fn, marks)}</div>` +
+            `<button type="button" class="ste-rm ste-noexport" data-rm="${esc(p.key)}" aria-label="이 구간 빼기">✕</button></div>`
         ).join('');
         mes.innerHTML =
             (showAv ? `<div class="mesAvatarWrapper"><div class="avatar"><img src="${esc(g.avatar)}" alt=""></div></div>` : '') +
             `<div class="mes_block">` +
-            (showName ? `<div class="ch_name flex-container"><div class="flex-container alignItemsBaseline"><span class="name_text">${esc(g.name)}</span></div></div>` : '') +
+            (showName ? `<div class="ch_name flex-container"><div class="flex-container alignItemsBaseline"><span class="name_text">${esc(rep(g.name))}</span></div></div>` : '') +
             `<div class="mes_text">${parts}</div></div>`;
         root.appendChild(mes);
     });
@@ -657,7 +955,7 @@ async function renderStage() {
     panel.appendChild(chatRoot);
     body.appendChild(panel);
     content.appendChild(body);
-    renderCards(chatBox, pv.items, s);
+    renderCards(chatBox, pv.items, s, { fn: buildReplacer(s), marks: pv.marks });
     if (s.includeSendbar) {
         const sb = buildSendbar(s);
         if (sb) body.appendChild(sb);
@@ -672,6 +970,7 @@ async function renderStage() {
     await bake(stage);
     if (my !== pv.token) return;
     fit();
+    scheduleMosaic();
 }
 
 function setBusy(b) {
@@ -706,6 +1005,10 @@ function openPreview(items) {
                 <button type="button" class="ste-icon" data-act="close" aria-label="닫기"><i class="fa-solid fa-xmark"></i></button>
             </div>
             <div class="ste-scroll"><div class="ste-fit"><div class="ste-scale"><div class="ste-stage"></div></div></div></div>
+            <div class="ste-mzbar"><span class="ste-mzbar-text"></span>
+                <button type="button" class="ste-mini" data-act="mz-one">가리기</button>
+                <button type="button" class="ste-mini" data-act="mz-all">같은 글 모두</button>
+            </div>
             <div class="ste-opts">
                 <div class="ste-grp"><span class="ste-lab">디자인</span>
                     <label><input type="checkbox" data-opt="useWindow"> 메시지창</label>
@@ -737,6 +1040,30 @@ function openPreview(items) {
                         <option value="round">완전 둥글게</option>
                     </select>
                 </div>
+                <details class="ste-sec" open>
+                    <summary>단어 치환</summary>
+                    <div class="ste-grp">
+                        <label><input type="checkbox" data-opt="replaceOn"> 사용</label>
+                        <button type="button" class="ste-mini" data-act="addrule">＋ 규칙 추가</button>
+                    </div>
+                    <div class="ste-rules"></div>
+                </details>
+                <details class="ste-sec">
+                    <summary>모자이크 <span class="ste-mzcount"></span></summary>
+                    <small>미리보기의 글을 드래그하면 [가리기] 버튼이 떠요.</small>
+                    <div class="ste-grp"><span class="ste-lab">픽셀 크기</span>
+                        <select data-opt="mosaicSize">
+                            <option value="5">작게 · 5px</option>
+                            <option value="8">보통 · 8px</option>
+                            <option value="12">크게 · 12px</option>
+                            <option value="18">아주 크게 · 18px</option>
+                        </select>
+                    </div>
+                    <div class="ste-grp">
+                        <button type="button" class="ste-mini" data-act="mz-undo">되돌리기</button>
+                        <button type="button" class="ste-mini" data-act="mz-clear">모두 해제</button>
+                    </div>
+                </details>
             </div>
             <div class="ste-actions">
                 <button type="button" data-act="more"><i class="fa-solid fa-plus"></i> 더 추가</button>
@@ -763,6 +1090,8 @@ function openPreview(items) {
         }
     });
     syncOptUi(ov, s);
+    Object.assign(pv, { marks: [], ruleInput: null, mzSel: null, pressUntil: 0, mzToken: 0 });
+    renderRulesUi(ov);
     // 복제본 안의 요소가 실리태번 쪽 클릭/터치 핸들러를 건드리지 않도록 이벤트를 창 안에서 끊는다
     ['click', 'dblclick', 'mousedown', 'mouseup', 'touchstart', 'touchend', 'pointerdown', 'pointerup'].forEach(t => ov.addEventListener(t, e => e.stopPropagation()));
 
@@ -784,6 +1113,14 @@ function openPreview(items) {
             toast('info', '이어서 드래그한 뒤 ＋ 를 눌러 추가하세요');
         } else if (act === 'save') doSave();
         else if (act === 'copy') doCopy();
+        else if (act.startsWith('mz-')) mzAct(act);
+        else if (['addrule', 'rmrule', 'rule-ok', 'rule-cancel', 'rule-delword'].includes(act)) ruleAct(act, b);
+    });
+    ov.addEventListener('keydown', e => {
+        if (e.key === 'Enter' && !e.isComposing && e.target.matches?.('[data-ri]')) {
+            e.preventDefault();
+            ruleAct('rule-ok', e.target);
+        }
     });
     const applyOpt = o => {
         const st = getSettings();
@@ -793,6 +1130,8 @@ function openPreview(items) {
         renderStage().catch(err => console.error('[Excerpt] render', err));
     };
     ov.addEventListener('change', e => {
+        const rf = e.target.closest('[data-rf]'), rr = e.target.closest('[data-rr]');
+        if (rf || rr) return ruleChanged(rf || rr, rf ? 'find' : 'repl');
         const o = e.target.closest('[data-opt]');
         if (o && o.type !== 'text') applyOpt(o);
     });
@@ -806,6 +1145,23 @@ function openPreview(items) {
     pv.onKey = e => { if (e.key === 'Escape') closePreview(true); };
     document.addEventListener('keydown', pv.onKey);
 
+    // 모자이크: 미리보기 안에서 선택한 글 기억 (버튼을 누르는 순간 선택이 풀려도 유지)
+    pv.onSelChange = () => {
+        clearTimeout(pv.selT);
+        pv.selT = setTimeout(function tick() {
+            if (state.preview !== pv) return;
+            const wait = pv.pressUntil - Date.now();
+            if (wait > 0) { pv.selT = setTimeout(tick, wait + 30); return; }
+            pv.mzSel = snapshotStageSelection(pv.dom.stage);
+            showMzBar();
+        }, 150);
+    };
+    document.addEventListener('selectionchange', pv.onSelChange);
+    const bar = $('.ste-mzbar', ov);
+    const press = () => { pv.pressUntil = Date.now() + 800; };
+    ['pointerdown', 'pointerup', 'touchstart', 'touchend'].forEach(t => bar.addEventListener(t, press, { passive: true }));
+    bar.addEventListener('mousedown', e => e.preventDefault());
+
     updateFloat();
     renderStage().catch(err => {
         console.error('[Excerpt] render', err);
@@ -817,6 +1173,9 @@ function closePreview(discard) {
     const pv = state.preview;
     if (!pv) return;
     document.removeEventListener('keydown', pv.onKey);
+    document.removeEventListener('selectionchange', pv.onSelChange);
+    clearTimeout(pv.mzTimer);
+    clearTimeout(pv.selT);
     pv.dom.ov.remove();
     state.preview = null;
     if (discard && pv.saved) state.basket = []; // 저장까지 끝냈으면 모아둔 구간 비움
@@ -841,24 +1200,33 @@ async function getH2C() {
     throw new Error('이미지 변환 라이브러리를 불러오지 못했어요 (네트워크 확인)');
 }
 
-async function capture() {
-    const stage = state.preview.dom.stage;
+async function renderStageCanvas(stage, scaleOverride) {
     const h2c = await getH2C();
     // 보이는 미리보기(확대/축소 중)를 직접 찍지 않고, 원본 크기의 복제본을 화면 밖에서 찍는다
     const host = el('div', 'ste-offscreen');
     const clone = stage.cloneNode(true);
     clone.querySelectorAll('.ste-noexport').forEach(n => n.remove());
+    clone.classList.add('ste-mzshow'); // 복제본에서만 글자를 보이게 → 찍은 뒤 픽셀화로 지운다
     host.appendChild(clone);
     document.body.appendChild(host);
     try {
         await document.fonts?.ready;
         await Promise.all([...clone.querySelectorAll('img')].map(i => (i.complete ? null : new Promise(r => { i.onload = i.onerror = r; }))));
         const H = clone.offsetHeight;
-        const scale = Math.max(1, Math.min(2, Math.sqrt(14e6 / (STAGE_W * H))));
-        return await h2c(clone, { scale, useCORS: true, backgroundColor: null, logging: false });
+        const sc = scaleOverride || Math.max(1, Math.min(2, Math.sqrt(14e6 / (STAGE_W * H))));
+        const canvas = await h2c(clone, { scale: sc, useCORS: true, backgroundColor: null, logging: false });
+        const size = parseInt(getSettings().mosaicSize, 10) || 8;
+        for (const r of mzRects(clone)) {
+            pixelateRegion(canvas, (r.x - 2) * sc, (r.y - 2) * sc, (r.w + 4) * sc, (r.h + 4) * sc, Math.max(2, Math.round(size * sc)));
+        }
+        return { canvas, sc };
     } finally {
         host.remove();
     }
+}
+
+async function capture() {
+    return (await renderStageCanvas(state.preview.dom.stage)).canvas;
 }
 
 const stamp = () => new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
