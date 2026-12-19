@@ -321,3 +321,20 @@
 .ste-rule .ste-mini { flex: 0 0 auto; min-width: 32px; padding: 0 8px; }
 .ste-arrow { flex: 0 0 auto; }
 .ste-opts input[data-opt="radiusCustom"] { width: 5em; }
+
+/* v0.1.8: 편집 모드 / 모자이크 색 */
+.ste-stage.ste-mzshow .ste-mz { color: transparent !important; text-shadow: none !important; background: none !important; }
+.ste-edit-only { display: none !important; }
+.ste-sec.editing .ste-edit-only { display: inline-flex !important; }
+.ste-sec.editing .ste-grp.ste-edit-only { display: flex !important; }
+.ste-sec > summary { display: flex; align-items: center; list-style: none; }
+.ste-sec > summary::-webkit-details-marker { display: none; }
+.ste-sec > summary::after { content: '▾'; margin-left: auto; opacity: .6; }
+.ste-sec:not([open]) > summary::after { content: '▸'; }
+.ste-pencil {
+    flex: 0 0 auto; width: 28px; height: 28px; margin-right: 8px; padding: 0;
+    border: 1px solid var(--SmartThemeBorderColor); border-radius: 8px;
+    background: var(--ste-fill); color: inherit; cursor: pointer;
+}
+.ste-pencil.on { background: var(--ste-fill-hi); }
+.ste-opts input[type="color"] { width: 40px; height: 34px; padding: 2px; border: 1px solid var(--SmartThemeBorderColor); border-radius: 8px; background: transparent; cursor: pointer; }

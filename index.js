@@ -14,7 +14,7 @@ const DEFAULTS = {
     gapStyle: 'dots', gapCustom: '',
     radius: 'soft', radiusCustom: '24',
     replaceOn: true, rules: [{ find: '@persona', repl: '@user' }], findWords: [], replWords: [],
-    mosaicSize: '8',
+    mosaicSize: '8', mosaicMode: 'pixel', mosaicColor: '#808080',
 };
 const FRAME_RADIUS = { square: 0, soft: 16 }; // 발췌 이미지 전체 모서리 (custom 은 직접 입력)
 // CSS 파일이 덮어써지거나 일부 속성(inset 등)이 안 먹는 환경에서도 창이 보이도록 핵심 배치는 인라인으로 건다
@@ -359,7 +359,7 @@ function mountUi() {
                             <div id="excerpt_list" class="menu_button menu_button_icon"><i class="fa-solid fa-list"></i><span>구간 보기</span></div>
                             <div id="excerpt_clear" class="menu_button menu_button_icon"><i class="fa-solid fa-xmark"></i><span>비우기</span></div>
                         </div>
-                        <small>v0.1.7</small>
+                        <small>v0.1.8</small>
                     </div>
                 </div>
             </div>`);
@@ -624,14 +624,14 @@ function renderRulesUi(ov) {
     if (!pv || !box) return;
     const st = getSettings();
     const del = (kind, i, val) => (String(val).startsWith('c:')
-        ? `<button type="button" class="ste-mini" data-act="rule-delword" data-i="${i}" data-k="${kind}" aria-label="저장한 단어 삭제"><i class="fa-solid fa-trash-can"></i></button>` : '');
+        ? `<button type="button" class="ste-mini ste-edit-only" data-act="rule-delword" data-i="${i}" data-k="${kind}" aria-label="저장한 단어 삭제"><i class="fa-solid fa-trash-can"></i></button>` : '');
     box.innerHTML = st.rules.map((r, i) => {
         const inputRow = pv.ruleInput && pv.ruleInput.i === i
             ? `<div class="ste-rule-input"><input type="text" data-ri maxlength="40" placeholder="${pv.ruleInput.kind === 'find' ? '찾을 단어' : '바꿀 단어'}">` +
               `<button type="button" class="ste-mini" data-act="rule-ok">추가</button><button type="button" class="ste-mini" data-act="rule-cancel">취소</button></div>` : '';
         return `<div class="ste-rule"><select data-rf="${i}">${ruleOptions('find', r.find, pv.items)}</select>${del('find', i, r.find)}` +
             `<span class="ste-arrow">→</span><select data-rr="${i}">${ruleOptions('repl', r.repl, pv.items)}</select>${del('repl', i, r.repl)}` +
-            `<button type="button" class="ste-mini" data-act="rmrule" data-i="${i}" aria-label="규칙 삭제"><i class="fa-solid fa-xmark"></i></button></div>${inputRow}`;
+            `<button type="button" class="ste-mini ste-edit-only" data-act="rmrule" data-i="${i}" aria-label="규칙 삭제"><i class="fa-solid fa-xmark"></i></button></div>${inputRow}`;
     }).join('') || '<small>규칙이 없어요. ＋ 규칙 추가를 눌러주세요.</small>';
     $('[data-ri]', box)?.focus();
 }
@@ -834,29 +834,54 @@ function mzAct(act) {
     renderStage().catch(err => console.error('[Excerpt] render', err));
 }
 function scheduleMosaic() {
-    const pv = state.preview;
-    if (!pv) return;
-    clearTimeout(pv.mzTimer);
-    pv.mzTimer = setTimeout(() => refreshMosaic().catch(err => console.error('[Excerpt] mosaic', err)), 250);
+    if (!state.preview) return;
+    try { refreshMosaic(); } catch (err) {
+        console.error('[Excerpt] mosaic', err);
+        toast('error', '모자이크 오류: ' + (err?.message || err));
+    }
 }
-// 미리보기: 글자는 투명 처리해 두고, 실제로 픽셀화된 이미지를 그 위에 덮어서 보여준다
-async function refreshMosaic() {
+// 좌표계: 영역 왼쪽 위가 (0,0), 단위는 css px, sc 는 캔버스 배율
+function drawMosaic(c2, w, h, sc, size, color, mode, seed) {
+    const m = /^#?([0-9a-f]{6})$/i.exec(color || '');
+    const n = m ? parseInt(m[1], 16) : 0x808080;
+    const R = (n >> 16) & 255, G = (n >> 8) & 255, B = n & 255;
+    const cl = v => Math.max(0, Math.min(255, Math.round(v)));
+    if (mode === 'solid') {
+        c2.fillStyle = `rgb(${R},${G},${B})`;
+        c2.fillRect(0, 0, Math.ceil(w * sc), Math.ceil(h * sc));
+        return;
+    }
+    const bs = Math.max(2, size);
+    for (let by = 0, j = 0; by < h; by += bs, j++) {
+        for (let bx = 0, i = 0; bx < w; bx += bs, i++) {
+            const t = Math.sin((i + 1) * 12.9898 + (j + 1) * 78.233 + seed) * 43758.5453;
+            const f = 0.7 + (t - Math.floor(t)) * 0.6; // 블록마다 밝기를 조금씩 달리해 모자이크처럼
+            c2.fillStyle = `rgb(${cl(R * f)},${cl(G * f)},${cl(B * f)})`;
+            c2.fillRect(Math.floor(bx * sc), Math.floor(by * sc),
+                Math.ceil(Math.min(bs, w - bx) * sc) + 1, Math.ceil(Math.min(bs, h - by) * sc) + 1);
+        }
+    }
+}
+function mzBox(r) {
+    const x = Math.round(r.x) - 2, y = Math.round(r.y) - 2;
+    return { x, y, w: Math.ceil(r.w) + 4, h: Math.ceil(r.h) + 4, seed: x * 0.37 + y * 0.91 };
+}
+function refreshMosaic() {
     const pv = state.preview;
     if (!pv) return;
     const stage = pv.dom.stage;
-    const my = ++pv.mzToken;
     stage.querySelectorAll('.ste-mzov').forEach(n => n.remove());
-    if (!stage.querySelector('.ste-mz')) return;
-    const { canvas, sc } = await renderStageCanvas(stage, 1.5);
-    if (state.preview !== pv || my !== pv.mzToken) return;
+    const st = getSettings();
+    const size = parseInt(st.mosaicSize, 10) || 8;
+    const sc = Math.min(2, window.devicePixelRatio || 1);
     for (const r of mzRects(stage)) {
-        const x = r.x - 2, y = r.y - 2, w = r.w + 4, h = r.h + 4;
+        const b = mzBox(r);
         const c = document.createElement('canvas');
-        c.width = Math.ceil(w * sc);
-        c.height = Math.ceil(h * sc);
+        c.width = Math.ceil(b.w * sc);
+        c.height = Math.ceil(b.h * sc);
         c.className = 'ste-mzov ste-noexport';
-        c.style.cssText = `left:${x}px;top:${y}px;width:${w}px;height:${h}px;`;
-        c.getContext('2d').drawImage(canvas, x * sc, y * sc, w * sc, h * sc, 0, 0, c.width, c.height);
+        c.style.cssText = `left:${b.x}px;top:${b.y}px;width:${b.w}px;height:${b.h}px;`;
+        drawMosaic(c.getContext('2d'), b.w, b.h, sc, size, st.mosaicColor, st.mosaicMode, b.seed);
         stage.appendChild(c);
     }
 }
@@ -998,7 +1023,7 @@ function syncOptUi(ov, s = getSettings()) {
     const c = $('[data-opt="gapCustom"]', ov);
     if (c) c.style.display = s.gapStyle === 'custom' ? '' : 'none';
     const rc = $('[data-opt="radiusCustom"]', ov);
-    if (rc) rc.style.display = s.radius === 'custom' ? '' : 'none';
+    if (rc) { rc.style.display = ''; rc.disabled = s.radius !== 'custom'; rc.style.opacity = s.radius === 'custom' ? '1' : '.4'; }
 }
 
 function openPreview(items) {
@@ -1052,17 +1077,24 @@ function openPreview(items) {
                     </select>
                     <input type="text" inputmode="numeric" data-opt="radiusCustom" maxlength="3" placeholder="px">
                 </div>
-                <details class="ste-sec" open>
-                    <summary>단어 치환</summary>
+                <details class="ste-sec" data-sec="rep" open>
+                    <summary><button type="button" class="ste-pencil" data-act="edit" aria-label="편집"><i class="fa-solid fa-pencil"></i></button>단어 치환</summary>
                     <div class="ste-grp">
                         <label><input type="checkbox" data-opt="replaceOn"> 사용</label>
-                        <button type="button" class="ste-mini" data-act="addrule">＋ 규칙 추가</button>
+                        <button type="button" class="ste-mini ste-edit-only" data-act="addrule">＋ 규칙 추가</button>
                     </div>
                     <div class="ste-rules"></div>
                 </details>
-                <details class="ste-sec">
-                    <summary>모자이크 <span class="ste-mzcount"></span></summary>
+                <details class="ste-sec" data-sec="mz">
+                    <summary><button type="button" class="ste-pencil" data-act="edit" aria-label="편집"><i class="fa-solid fa-pencil"></i></button>모자이크 <span class="ste-mzcount"></span></summary>
                     <small>미리보기의 글을 드래그하면 [가리기] 버튼이 떠요.</small>
+                    <div class="ste-grp"><span class="ste-lab">모양 / 색</span>
+                        <select data-opt="mosaicMode">
+                            <option value="pixel">모자이크</option>
+                            <option value="solid">단색</option>
+                        </select>
+                        <input type="color" data-opt="mosaicColor" aria-label="가리는 색">
+                    </div>
                     <div class="ste-grp"><span class="ste-lab">픽셀 크기</span>
                         <select data-opt="mosaicSize">
                             <option value="5">작게 · 5px</option>
@@ -1071,7 +1103,7 @@ function openPreview(items) {
                             <option value="18">아주 크게 · 18px</option>
                         </select>
                     </div>
-                    <div class="ste-grp">
+                    <div class="ste-grp ste-edit-only">
                         <button type="button" class="ste-mini" data-act="mz-undo">되돌리기</button>
                         <button type="button" class="ste-mini" data-act="mz-clear">모두 해제</button>
                     </div>
@@ -1125,7 +1157,12 @@ function openPreview(items) {
             toast('info', '이어서 드래그한 뒤 ＋ 를 눌러 추가하세요');
         } else if (act === 'save') doSave();
         else if (act === 'copy') doCopy();
-        else if (act.startsWith('mz-')) mzAct(act);
+        else if (act === 'edit') {
+            e.preventDefault();
+            const sec = b.closest('.ste-sec');
+            sec.classList.toggle('editing');
+            b.classList.toggle('on', sec.classList.contains('editing'));
+        } else if (act.startsWith('mz-')) mzAct(act);
         else if (['addrule', 'rmrule', 'rule-ok', 'rule-cancel', 'rule-delword'].includes(act)) ruleAct(act, b);
     });
     ov.addEventListener('keydown', e => {
@@ -1227,9 +1264,15 @@ async function renderStageCanvas(stage, scaleOverride) {
         const H = clone.offsetHeight;
         const sc = scaleOverride || Math.max(1, Math.min(2, Math.sqrt(14e6 / (STAGE_W * H))));
         const canvas = await h2c(clone, { scale: sc, useCORS: true, backgroundColor: null, logging: false });
-        const size = parseInt(getSettings().mosaicSize, 10) || 8;
+        const st = getSettings();
+        const size = parseInt(st.mosaicSize, 10) || 8;
+        const c2 = canvas.getContext('2d');
         for (const r of mzRects(clone)) {
-            pixelateRegion(canvas, (r.x - 2) * sc, (r.y - 2) * sc, (r.w + 4) * sc, (r.h + 4) * sc, Math.max(2, Math.round(size * sc)));
+            const b = mzBox(r);
+            c2.save();
+            c2.translate(b.x * sc, b.y * sc);
+            drawMosaic(c2, b.w, b.h, sc, size, st.mosaicColor, st.mosaicMode, b.seed);
+            c2.restore();
         }
         return { canvas, sc };
     } finally {
