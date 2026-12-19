@@ -1,0 +1,628 @@
+/* Excerpt (발췌) – SillyTavern extension  v0.1.0
+ *
+ * 원칙: 원본 채팅 / 원본 테마는 절대 수정하지 않는다.
+ *  - 채팅은 "읽기만" 한다 (선택 영역 복제)
+ *  - 모든 결과물은 확장이 만든 오버레이 안에서만 존재한다
+ *  - 테마는 현재 적용된 CSS 변수를 읽어서 쓸 뿐, 덮어쓰지 않는다
+ */
+
+const KEY = 'excerpt';
+const STAGE_W = 480; // 발췌 이미지의 기준 가로 폭(px)
+const DEFAULTS = { useWindow: true, includeTopbar: false };
+
+const ALLOWED = new Set(['P', 'BR', 'EM', 'I', 'STRONG', 'B', 'Q', 'U', 'S', 'DEL', 'CODE', 'PRE', 'BLOCKQUOTE', 'SPAN', 'UL', 'OL', 'LI', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'HR', 'SUB', 'SUP', 'MARK', 'SMALL']);
+const DROP = new Set(['SCRIPT', 'STYLE', 'IFRAME', 'IMG', 'VIDEO', 'AUDIO', 'SVG', 'OBJECT', 'EMBED', 'BUTTON', 'INPUT', 'TEXTAREA', 'SELECT', 'FORM', 'LINK', 'META', 'CANVAS']);
+
+const LIBS = [
+    ['https://cdn.jsdelivr.net/npm/html2canvas-pro@1.5.8/dist/html2canvas-pro.min.js', 'html2canvasPro'],
+    ['https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js', 'html2canvas'],
+];
+
+const state = {
+    ready: false,
+    float: null,
+    basket: [],      // "+" 로 쌓아둔 구간들
+    snap: null,      // 현재 드래그한 구간 스냅샷 { segs, rect }
+    pressing: false,
+    dragging: false,
+    selTimer: 0,
+    pressTimer: 0,
+    preview: null,
+};
+
+/* ---------- helpers ---------- */
+const $ = (s, r = document) => r.querySelector(s);
+const el = (tag, cls, html) => {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (html != null) e.innerHTML = html;
+    return e;
+};
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const isMobile = () => matchMedia('(max-width: 1000px), (pointer: coarse)').matches;
+const toast = (type, msg) => { try { window.toastr?.[type]?.(msg); } catch { /* noop */ } };
+const ctx = () => window.SillyTavern?.getContext?.();
+
+function getSettings() {
+    const store = ctx()?.extensionSettings ?? (window.__excerptFallback ??= {});
+    const s = (store[KEY] ??= {});
+    for (const [k, v] of Object.entries(DEFAULTS)) if (s[k] === undefined) s[k] = v;
+    return s;
+}
+const saveSettings = () => ctx()?.saveSettingsDebounced?.();
+
+/* ---------- 선택 영역 → 구간(segment) ---------- */
+function sanitize(node) {
+    const out = document.createDocumentFragment();
+    const walk = (src, dst) => {
+        for (const n of src.childNodes) {
+            if (n.nodeType === 3) { dst.appendChild(document.createTextNode(n.nodeValue)); continue; }
+            if (n.nodeType !== 1) continue;
+            const tag = n.tagName.toUpperCase();
+            if (DROP.has(tag)) continue;
+            if (ALLOWED.has(tag)) {
+                const c = document.createElement(tag.toLowerCase());
+                walk(n, c);
+                dst.appendChild(c);
+            } else {
+                walk(n, dst); // 모르는 태그는 껍데기만 벗기고 내용은 유지
+            }
+        }
+    };
+    walk(node, out);
+    const d = document.createElement('div');
+    d.appendChild(out);
+    return d.innerHTML;
+}
+
+function snapshotSelection() {
+    const sel = getSelection();
+    if (!sel || !sel.rangeCount || sel.isCollapsed) return null;
+    const chat = $('#chat');
+    if (!chat) return null;
+    const range = sel.getRangeAt(0);
+    if (!chat.contains(range.commonAncestorContainer)) return null;
+
+    const segs = [];
+    chat.querySelectorAll('.mes').forEach(mes => {
+        const textEl = mes.querySelector('.mes_text');
+        if (!textEl || !range.intersectsNode(textEl)) return;
+
+        const r = document.createRange();
+        r.selectNodeContents(textEl);
+        if (range.compareBoundaryPoints(Range.START_TO_START, r) > 0) r.setStart(range.startContainer, range.startOffset);
+        if (range.compareBoundaryPoints(Range.END_TO_END, r) < 0) r.setEnd(range.endContainer, range.endOffset);
+
+        const text = r.toString().trim();
+        if (!text) return;
+
+        // 선택이 <em> 안쪽에서만 이뤄진 경우 등: 껍데기 태그를 다시 씌워 서식 유지
+        let anc = r.commonAncestorContainer;
+        if (anc.nodeType === 3) anc = anc.parentNode;
+        let holder = r.cloneContents();
+        while (anc && anc !== textEl) {
+            const w = anc.cloneNode(false);
+            w.appendChild(holder);
+            const f = document.createDocumentFragment();
+            f.appendChild(w);
+            holder = f;
+            anc = anc.parentNode;
+        }
+
+        const pre = document.createRange();
+        pre.selectNodeContents(textEl);
+        pre.setEnd(r.startContainer, r.startOffset);
+
+        const isUser = mes.getAttribute('is_user') === 'true';
+        const mesId = Number(mes.getAttribute('mesid'));
+        const offset = pre.toString().length;
+        segs.push({
+            key: `${mesId}:${offset}:${text.length}`,
+            mesId, offset, isUser,
+            name: mes.getAttribute('ch_name') || $('.name_text', mes)?.textContent?.trim() || (isUser ? 'User' : 'Character'),
+            avatar: $('.avatar img', mes)?.src || '',
+            html: sanitize(holder),
+        });
+    });
+    if (!segs.length) return null;
+
+    const rects = range.getClientRects();
+    const rr = rects.length ? rects[rects.length - 1] : range.getBoundingClientRect();
+    return { segs, rect: { left: rr.left, right: rr.right, top: rr.top, bottom: rr.bottom } };
+}
+
+function mergeSegs(a, b) {
+    const map = new Map();
+    [...a, ...b].forEach(s => map.set(s.key, s));
+    return [...map.values()].sort((x, y) => (x.mesId - y.mesId) || (x.offset - y.offset));
+}
+
+/* ---------- 플로팅 버튼 ---------- */
+function renderFloat() {
+    const f = state.float;
+    const n = state.basket.length;
+    if (state.snap) {
+        f.innerHTML =
+            `<button class="ste-btn ste-main" data-act="now"><i class="fa-solid fa-image"></i> 발췌</button>` +
+            `<button class="ste-btn ste-add" data-act="add" aria-label="구간 추가"><i class="fa-solid fa-plus"></i>${n ? `<b>${n}</b>` : ''}</button>`;
+    } else {
+        f.innerHTML =
+            `<button class="ste-btn ste-main" data-act="open"><i class="fa-solid fa-image"></i> 발췌 · ${n}</button>` +
+            `<button class="ste-btn ste-x" data-act="clear" aria-label="비우기"><i class="fa-solid fa-xmark"></i></button>`;
+    }
+}
+
+function placeFloat(rect) {
+    const f = state.float;
+    f.style.display = 'flex';
+    f.style.visibility = 'hidden';
+    const bw = f.offsetWidth, bh = f.offsetHeight;
+    const vw = innerWidth, vh = innerHeight;
+
+    const send = $('#send_form')?.getBoundingClientRect();
+    const sendTop = send && send.height ? send.top : vh;
+    const bar = $('#top-bar')?.getBoundingClientRect();
+    const minTop = (bar ? bar.bottom : 0) + 8;
+
+    let left, top;
+    if (isMobile()) {
+        // 모바일: 화면 왼쪽 아래 고정 (전송창 바로 위) → 기본 선택 메뉴/상단 메뉴와 안 겹침
+        left = 10;
+        top = sendTop - bh - 10;
+    } else if (rect) {
+        // 데스크톱: 선택 끝 아래, 공간 없으면 위
+        left = rect.right - bw;
+        top = rect.bottom + 8;
+        if (top + bh > sendTop - 4) top = rect.top - bh - 8;
+    } else {
+        left = vw - bw - 16;
+        top = sendTop - bh - 10;
+    }
+    left = Math.max(8, Math.min(left, vw - bw - 8));
+    top = Math.max(minTop, Math.min(top, vh - bh - 8));
+    f.style.left = left + 'px';
+    f.style.top = top + 'px';
+    f.style.visibility = 'visible';
+}
+
+function updateFloat() {
+    const f = state.float;
+    if (!f) return;
+    if (state.preview || (!state.snap && !state.basket.length)) {
+        f.style.display = 'none';
+        return;
+    }
+    renderFloat();
+    placeFloat(state.snap?.rect);
+}
+
+function onSel(delay = 150) {
+    clearTimeout(state.selTimer);
+    state.selTimer = setTimeout(() => {
+        if (state.pressing || state.dragging || state.preview) return;
+        state.snap = snapshotSelection();
+        updateFloat();
+    }, delay);
+}
+
+function clearSelection() {
+    try { getSelection()?.removeAllRanges(); } catch { /* noop */ }
+}
+
+function onFloatClick(e) {
+    const b = e.target.closest('[data-act]');
+    if (!b) return;
+    const act = b.dataset.act;
+    const segs = state.snap?.segs || [];
+
+    if (act === 'add') {
+        state.basket = mergeSegs(state.basket, segs);
+        toast('success', `구간을 추가했어요 (${state.basket.length}개)`);
+    } else if (act === 'now') {
+        const items = mergeSegs(state.basket, segs);
+        clearSelection();
+        state.snap = null;
+        openPreview(items);
+        return;
+    } else if (act === 'open') {
+        openPreview([...state.basket]);
+        return;
+    } else if (act === 'clear') {
+        state.basket = [];
+    }
+    clearSelection();
+    state.snap = null;
+    updateFloat();
+}
+
+/* ---------- 배경 / 블러 굽기 ---------- */
+function getBackground() {
+    for (const id of ['bg_custom', 'bg1']) {
+        const e = document.getElementById(id);
+        if (!e) continue;
+        const cs = getComputedStyle(e);
+        if (cs.display === 'none') continue;
+        const m = /url\((['"]?)(.*?)\1\)/.exec(cs.backgroundImage || '');
+        if (m) {
+            const bm = /blur\(([\d.]+)px\)/.exec(cs.filter || '');
+            return { url: m[2], blur: bm ? parseFloat(bm[1]) : 0 };
+        }
+    }
+    return { url: null, blur: 0 };
+}
+
+function loadImg(url) {
+    return new Promise((res, rej) => {
+        const i = new Image();
+        i.crossOrigin = 'anonymous';
+        i.onload = () => res(i);
+        i.onerror = rej;
+        i.src = url;
+    });
+}
+
+function blurCanvas(src, px) {
+    const w = src.width, h = src.height;
+    const out = document.createElement('canvas');
+    out.width = w; out.height = h;
+    const c = out.getContext('2d');
+    if (px < 0.5) { c.drawImage(src, 0, 0); return out; }
+
+    if ('filter' in c) {
+        // 가장자리가 투명하게 번지지 않도록 바깥쪽을 늘려 채운 뒤 블러
+        const p = Math.ceil(px * 3);
+        const tmp = document.createElement('canvas');
+        tmp.width = w + p * 2; tmp.height = h + p * 2;
+        const t = tmp.getContext('2d');
+        t.drawImage(src, 0, 0, w, h, 0, 0, tmp.width, tmp.height);
+        t.drawImage(src, p, p);
+        c.filter = `blur(${px}px)`;
+        c.drawImage(tmp, -p, -p);
+    } else {
+        // ctx.filter 미지원(iOS Safari 등): 축소 후 확대로 근사
+        const f = Math.max(2, Math.round(px / 1.5));
+        const sm = document.createElement('canvas');
+        sm.width = Math.max(1, Math.round(w / f));
+        sm.height = Math.max(1, Math.round(h / f));
+        const s = sm.getContext('2d');
+        s.imageSmoothingQuality = 'high';
+        s.drawImage(src, 0, 0, sm.width, sm.height);
+        c.imageSmoothingQuality = 'high';
+        c.drawImage(sm, 0, 0, w, h);
+    }
+    return out;
+}
+
+// 캡처 라이브러리는 backdrop-filter / filter 를 못 그리므로,
+// 배경과 "유리 효과 배경"을 이미지로 미리 구워서 미리보기=결과물이 되게 한다.
+async function bake(stage) {
+    const W = STAGE_W, H = stage.offsetHeight;
+    if (!H) return;
+    const S = Math.max(1, Math.min(2, Math.sqrt(12e6 / (W * H))));
+    const sharp = document.createElement('canvas');
+    sharp.width = Math.round(W * S);
+    sharp.height = Math.round(H * S);
+    const c = sharp.getContext('2d');
+
+    const bodyBg = getComputedStyle(document.body).backgroundColor;
+    c.fillStyle = !bodyBg || bodyBg === 'rgba(0, 0, 0, 0)' ? '#14141a' : bodyBg;
+    c.fillRect(0, 0, sharp.width, sharp.height);
+
+    const bg = getBackground();
+    if (bg.url) {
+        try {
+            const img = await loadImg(bg.url);
+            const r = Math.max(sharp.width / img.width, sharp.height / img.height);
+            const w = img.width * r, h = img.height * r;
+            c.drawImage(img, (sharp.width - w) / 2, (sharp.height - h) / 2, w, h);
+        } catch (e) { console.warn('[Excerpt] 배경 이미지를 불러오지 못했어요', e); }
+    }
+
+    const base = bg.blur > 0 ? blurCanvas(sharp, bg.blur * S) : sharp;
+    const strength = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--SmartThemeBlurStrength')) || 0;
+    const glass = strength > 0 ? blurCanvas(base, strength * S) : base;
+
+    const sr = stage.getBoundingClientRect();
+    const k = sr.width / W || 1;
+    $('.ste-bg', stage).style.backgroundImage = `url(${base.toDataURL('image/jpeg', 0.92)})`;
+    const gUrl = glass === base ? null : glass.toDataURL('image/jpeg', 0.92);
+    const gSrc = gUrl || base.toDataURL('image/jpeg', 0.92);
+
+    stage.querySelectorAll('.ste-blurlayer').forEach(L => {
+        const r = L.getBoundingClientRect();
+        L.style.backgroundImage = `url(${gSrc})`;
+        L.style.backgroundSize = `${W}px ${H}px`;
+        L.style.backgroundPosition = `${-(r.left - sr.left) / k}px ${-(r.top - sr.top) / k}px`;
+    });
+}
+
+/* ---------- 미리보기 ---------- */
+function buildTopbar() {
+    const bar = $('#top-bar'), holder = $('#top-settings-holder');
+    if (!bar && !holder) return null;
+    const h = Math.round(bar?.getBoundingClientRect().height || holder?.getBoundingClientRect().height || 40);
+    const wrap = el('div', 'ste-topbar');
+    wrap.style.height = h + 'px';
+    wrap.appendChild(el('div', 'ste-blurlayer'));
+    // 복제본이므로 원본 상단바는 건드리지 않는다. (열린 서랍 내용은 제외)
+    for (const src of [bar, holder]) {
+        if (!src) continue;
+        const c = src.cloneNode(true);
+        c.querySelectorAll('.drawer-content, script').forEach(n => n.remove());
+        c.setAttribute('inert', '');
+        wrap.appendChild(c);
+    }
+    return wrap;
+}
+
+function renderCards(root, items) {
+    const groups = [];
+    for (const it of items) {
+        const g = groups[groups.length - 1];
+        if (g && g.mesId === it.mesId) g.parts.push(it);
+        else groups.push({ ...it, parts: [it] });
+    }
+    groups.forEach(g => {
+        const mes = el('div', 'mes ste-mes');
+        mes.setAttribute('is_user', String(g.isUser));
+        mes.setAttribute('ch_name', g.name);
+        const parts = g.parts.map((p, i) =>
+            `${i ? '<div class="ste-gap">⋯</div>' : ''}<div class="ste-part">${p.html}<button type="button" class="ste-rm ste-noexport" data-rm="${esc(p.key)}" aria-label="이 구간 빼기">✕</button></div>`
+        ).join('');
+        mes.innerHTML =
+            `<div class="mesAvatarWrapper"><div class="avatar"><img src="${esc(g.avatar)}" alt=""></div></div>` +
+            `<div class="mes_block">` +
+            `<div class="ch_name flex-container"><div class="flex-container alignItemsBaseline"><span class="name_text">${esc(g.name)}</span></div></div>` +
+            `<div class="mes_text">${parts}</div></div>`;
+        root.appendChild(mes);
+    });
+}
+
+function fit() {
+    const pv = state.preview;
+    if (!pv) return;
+    const { scroll, fitEl, scale, stage } = pv.dom;
+    const k = Math.min(1, (scroll.clientWidth - 24) / STAGE_W) || 1;
+    scale.style.transform = `scale(${k})`;
+    fitEl.style.width = STAGE_W * k + 'px';
+    fitEl.style.height = stage.offsetHeight * k + 'px';
+}
+
+async function renderStage() {
+    const pv = state.preview;
+    if (!pv) return;
+    const my = ++pv.token;
+    const s = getSettings();
+    const stage = pv.dom.stage;
+
+    stage.innerHTML = '';
+    stage.classList.toggle('ste-nopanel', !s.useWindow);
+    stage.appendChild(el('div', 'ste-bg'));
+    const content = el('div', 'ste-content');
+    stage.appendChild(content);
+
+    if (s.includeTopbar) {
+        const tb = buildTopbar();
+        if (tb) content.appendChild(tb);
+    }
+    const body = el('div', 'ste-body');
+    const panel = el('div', 'ste-panel', '<div class="ste-blurlayer"></div><div class="ste-tint"></div>');
+    const chat = el('div', 'ste-chat');
+    panel.appendChild(chat);
+    body.appendChild(panel);
+    content.appendChild(body);
+    renderCards(chat, pv.items);
+
+    fit();
+    await document.fonts?.ready;
+    await Promise.all([...stage.querySelectorAll('img')].map(i => (i.complete ? null : new Promise(r => { i.onload = i.onerror = r; }))));
+    if (my !== pv.token) return;
+    fit();
+    await bake(stage);
+    if (my !== pv.token) return;
+    fit();
+}
+
+function setBusy(b) {
+    const pv = state.preview;
+    if (!pv) return;
+    pv.busy = b;
+    pv.dom.ov.querySelectorAll('.ste-actions button').forEach(x => { x.disabled = b; });
+    pv.dom.ov.classList.toggle('ste-busy', b);
+}
+
+function openPreview(items) {
+    if (!items.length) return;
+    closePreview(false);
+    const s = getSettings();
+
+    const ov = el('div', 'ste-overlay');
+    ov.setAttribute('role', 'dialog');
+    ov.setAttribute('aria-modal', 'true');
+    ov.innerHTML = `
+        <div class="ste-dialog">
+            <div class="ste-head">
+                <span class="ste-title"><i class="fa-solid fa-image"></i> 발췌 미리보기</span>
+                <button type="button" class="ste-icon" data-act="close" aria-label="닫기"><i class="fa-solid fa-xmark"></i></button>
+            </div>
+            <div class="ste-scroll"><div class="ste-fit"><div class="ste-scale"><div class="ste-stage"></div></div></div></div>
+            <div class="ste-opts">
+                <label><input type="checkbox" data-opt="useWindow"> 메시지창 디자인</label>
+                <label><input type="checkbox" data-opt="includeTopbar"> 상단바 디자인</label>
+            </div>
+            <div class="ste-actions">
+                <button type="button" data-act="more"><i class="fa-solid fa-plus"></i> 더 추가</button>
+                ${window.ClipboardItem ? '<button type="button" data-act="copy"><i class="fa-regular fa-copy"></i> 복사</button>' : ''}
+                <button type="button" class="ste-primary" data-act="save"><i class="fa-solid fa-download"></i> 이미지 저장</button>
+            </div>
+        </div>`;
+    document.body.appendChild(ov);
+
+    const pv = {
+        items: [...items], saved: false, token: 0, busy: false,
+        dom: { ov, scroll: $('.ste-scroll', ov), fitEl: $('.ste-fit', ov), scale: $('.ste-scale', ov), stage: $('.ste-stage', ov) },
+    };
+    state.preview = pv;
+    ov.querySelectorAll('[data-opt]').forEach(i => { i.checked = !!s[i.dataset.opt]; });
+
+    ov.addEventListener('click', e => {
+        if (e.target === ov) return closePreview(true);
+        const rm = e.target.closest('[data-rm]');
+        if (rm) {
+            pv.items = pv.items.filter(i => i.key !== rm.dataset.rm);
+            if (!pv.items.length) return closePreview(true);
+            return renderStage();
+        }
+        const b = e.target.closest('[data-act]');
+        if (!b || pv.busy) return;
+        const act = b.dataset.act;
+        if (act === 'close') closePreview(true);
+        else if (act === 'more') {
+            state.basket = [...pv.items];
+            closePreview(false);
+            toast('info', '이어서 드래그한 뒤 ＋ 를 눌러 추가하세요');
+        } else if (act === 'save') doSave();
+        else if (act === 'copy') doCopy();
+    });
+    ov.addEventListener('change', e => {
+        const o = e.target.closest('[data-opt]');
+        if (!o) return;
+        getSettings()[o.dataset.opt] = o.checked;
+        saveSettings();
+        renderStage();
+    });
+    pv.onKey = e => { if (e.key === 'Escape') closePreview(true); };
+    document.addEventListener('keydown', pv.onKey);
+
+    updateFloat();
+    renderStage();
+}
+
+function closePreview(discard) {
+    const pv = state.preview;
+    if (!pv) return;
+    document.removeEventListener('keydown', pv.onKey);
+    pv.dom.ov.remove();
+    state.preview = null;
+    if (discard && pv.saved) state.basket = []; // 저장까지 끝냈으면 모아둔 구간 비움
+    updateFloat();
+}
+
+/* ---------- 이미지 만들기 / 저장 ---------- */
+function loadScript(src) {
+    return new Promise((res, rej) => {
+        const s = document.createElement('script');
+        s.src = src; s.async = true;
+        s.onload = res;
+        s.onerror = () => { s.remove(); rej(new Error('load failed: ' + src)); };
+        document.head.appendChild(s);
+    });
+}
+async function getH2C() {
+    for (const [url, g] of LIBS) {
+        if (window[g]) return window[g];
+        try { await loadScript(url); if (window[g]) return window[g]; } catch { /* 다음 후보 */ }
+    }
+    throw new Error('이미지 변환 라이브러리를 불러오지 못했어요 (네트워크 확인)');
+}
+
+async function capture() {
+    const stage = state.preview.dom.stage;
+    const h2c = await getH2C();
+    // 보이는 미리보기(확대/축소 중)를 직접 찍지 않고, 원본 크기의 복제본을 화면 밖에서 찍는다
+    const host = el('div', 'ste-offscreen');
+    const clone = stage.cloneNode(true);
+    clone.querySelectorAll('.ste-noexport').forEach(n => n.remove());
+    host.appendChild(clone);
+    document.body.appendChild(host);
+    try {
+        await document.fonts?.ready;
+        await Promise.all([...clone.querySelectorAll('img')].map(i => (i.complete ? null : new Promise(r => { i.onload = i.onerror = r; }))));
+        const H = clone.offsetHeight;
+        const scale = Math.max(1, Math.min(2, Math.sqrt(14e6 / (STAGE_W * H))));
+        return await h2c(clone, { scale, useCORS: true, backgroundColor: null, logging: false });
+    } finally {
+        host.remove();
+    }
+}
+
+const stamp = () => new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
+const toBlob = c => new Promise(r => c.toBlob(r, 'image/png'));
+
+async function doSave() {
+    const pv = state.preview;
+    setBusy(true);
+    try {
+        const blob = await toBlob(await capture());
+        const name = `excerpt-${stamp()}.png`;
+        const file = new File([blob], name, { type: 'image/png' });
+        if (matchMedia('(pointer: coarse)').matches && navigator.canShare?.({ files: [file] })) {
+            try {
+                await navigator.share({ files: [file] });
+                pv.saved = true;
+                return;
+            } catch (e) { if (e?.name === 'AbortError') return; }
+        }
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = name;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+        pv.saved = true;
+        toast('success', '이미지를 저장했어요');
+    } catch (e) {
+        console.error('[Excerpt]', e);
+        toast('error', e?.message || '이미지를 만들지 못했어요');
+    } finally {
+        setBusy(false);
+    }
+}
+
+async function doCopy() {
+    setBusy(true);
+    try {
+        const blob = await toBlob(await capture());
+        await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+        toast('success', '클립보드에 복사했어요');
+    } catch (e) {
+        console.error('[Excerpt]', e);
+        toast('error', e?.message || '복사하지 못했어요');
+    } finally {
+        setBusy(false);
+    }
+}
+
+/* ---------- init ---------- */
+function init() {
+    if (state.ready) return;
+    state.ready = true;
+
+    const f = el('div', 'ste-float');
+    f.id = 'ste-float';
+    document.body.appendChild(f);
+    state.float = f;
+
+    f.addEventListener('mousedown', e => e.preventDefault()); // 데스크톱: 클릭해도 선택 유지
+    f.addEventListener('pointerdown', () => { state.pressing = true; clearTimeout(state.pressTimer); });
+    const rel = () => { clearTimeout(state.pressTimer); state.pressTimer = setTimeout(() => { state.pressing = false; }, 500); };
+    f.addEventListener('pointerup', rel);
+    f.addEventListener('pointercancel', rel);
+    f.addEventListener('click', onFloatClick);
+
+    document.addEventListener('selectionchange', () => onSel());
+    document.addEventListener('pointerdown', e => {
+        if (e.pointerType === 'mouse' && e.target.closest?.('#chat')) state.dragging = true;
+    }, true);
+    document.addEventListener('pointerup', () => {
+        if (state.dragging) { state.dragging = false; onSel(30); }
+    }, true);
+    $('#chat')?.addEventListener('scroll', () => { if (state.snap && !isMobile()) onSel(60); }, { passive: true });
+    addEventListener('resize', () => { updateFloat(); if (state.preview) fit(); });
+
+    console.log('[Excerpt] ready');
+}
+
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+else init();

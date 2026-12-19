@@ -1,0 +1,225 @@
+/* Excerpt (발췌) – 색상은 전부 현재 테마의 CSS 변수를 "읽기만" 한다 */
+
+/* ===== 플로팅 버튼 ===== */
+.ste-float {
+    position: fixed;
+    z-index: 31000;
+    display: none;
+    gap: 4px;
+    padding: 4px;
+    border-radius: 999px;
+    background: var(--SmartThemeBlurTintColor);
+    border: 1px solid var(--SmartThemeBorderColor);
+    box-shadow: 0 4px 18px rgba(0, 0, 0, .35);
+    -webkit-backdrop-filter: blur(var(--SmartThemeBlurStrength, 10px));
+    backdrop-filter: blur(var(--SmartThemeBlurStrength, 10px));
+    -webkit-user-select: none;
+    user-select: none;
+    touch-action: manipulation;
+}
+.ste-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 38px;
+    padding: 0 14px;
+    border: 0;
+    border-radius: 999px;
+    background: transparent;
+    color: var(--SmartThemeBodyColor);
+    font: inherit;
+    font-size: 14px;
+    cursor: pointer;
+}
+.ste-btn.ste-main { background: rgba(127, 127, 127, .28); }
+.ste-btn:hover, .ste-btn:active { background: rgba(127, 127, 127, .42); }
+.ste-btn.ste-add, .ste-btn.ste-x { padding: 0 12px; }
+.ste-btn b {
+    min-width: 18px;
+    padding: 0 5px;
+    border-radius: 9px;
+    background: var(--SmartThemeBodyColor);
+    color: var(--SmartThemeBlurTintColor);
+    font-size: 12px;
+    line-height: 18px;
+    text-align: center;
+}
+
+/* ===== 미리보기 창 ===== */
+.ste-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 32000;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 12px;
+    background: rgba(0, 0, 0, .65);
+}
+.ste-dialog {
+    display: flex;
+    flex-direction: column;
+    width: min(560px, 100%);
+    max-height: 100%;
+    overflow: hidden;
+    border: 1px solid var(--SmartThemeBorderColor);
+    border-radius: 14px;
+    background: linear-gradient(var(--SmartThemeBlurTintColor), var(--SmartThemeBlurTintColor)), #16161c;
+    color: var(--SmartThemeBodyColor);
+}
+.ste-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 10px 12px 10px 16px;
+    border-bottom: 1px solid var(--SmartThemeBorderColor);
+}
+.ste-title { font-weight: 700; }
+.ste-title i { margin-right: 6px; opacity: .7; }
+.ste-icon {
+    width: 36px; height: 36px;
+    border: 0; border-radius: 50%;
+    background: transparent;
+    color: inherit; font-size: 16px; cursor: pointer;
+}
+.ste-icon:hover { background: rgba(127, 127, 127, .3); }
+
+.ste-scroll {
+    flex: 1;
+    min-height: 120px;
+    overflow: auto;
+    display: flex;
+    justify-content: center;
+    align-items: flex-start;
+    padding: 12px;
+    background: rgba(0, 0, 0, .3);
+}
+.ste-fit { flex: 0 0 auto; position: relative; }
+.ste-scale { width: 480px; transform-origin: 0 0; }
+
+.ste-opts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 18px;
+    padding: 10px 16px;
+    border-top: 1px solid var(--SmartThemeBorderColor);
+}
+.ste-opts label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.ste-opts input { margin: 0; }
+
+.ste-actions {
+    display: flex;
+    gap: 8px;
+    padding: 0 16px 14px;
+}
+.ste-actions button {
+    flex: 1;
+    min-height: 42px;
+    border: 1px solid var(--SmartThemeBorderColor);
+    border-radius: 10px;
+    background: rgba(127, 127, 127, .18);
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+}
+.ste-actions button.ste-primary { flex: 2; background: rgba(127, 127, 127, .45); font-weight: 700; }
+.ste-actions button:disabled { opacity: .5; cursor: progress; }
+.ste-busy .ste-primary i { animation: ste-spin 1s linear infinite; }
+@keyframes ste-spin { to { transform: rotate(360deg); } }
+
+/* ===== 발췌 이미지 본체(stage) ===== */
+.ste-stage {
+    position: relative;
+    width: 480px;
+    box-sizing: border-box;
+    overflow: hidden;
+    color: var(--SmartThemeBodyColor);
+    font-size: var(--mainFontSize, 15px);
+    line-height: 1.45;
+    text-align: left;
+}
+.ste-bg { position: absolute; inset: 0; background-color: #14141a; background-size: 100% 100%; background-repeat: no-repeat; }
+.ste-content { position: relative; z-index: 1; }
+.ste-body { padding: 20px; }
+
+.ste-panel {
+    position: relative;
+    overflow: hidden;
+    border: 1px solid var(--SmartThemeBorderColor);
+    border-radius: 12px;
+    box-shadow: 0 0 5px var(--SmartThemeShadowColor);
+}
+.ste-blurlayer { position: absolute; inset: 0; background-repeat: no-repeat; }
+.ste-tint { position: absolute; inset: 0; background: var(--SmartThemeChatTintColor); }
+.ste-chat { position: relative; padding: 4px 0; }
+
+.ste-nopanel .ste-panel { border-color: transparent; box-shadow: none; }
+.ste-nopanel .ste-panel .ste-blurlayer,
+.ste-nopanel .ste-panel .ste-tint { display: none; }
+.ste-nopanel .ste-chat { text-shadow: 0 1px 3px rgba(0, 0, 0, .55); }
+
+/* 메시지: 실리의 .mes 클래스를 그대로 써서 현재 채팅 스타일(플랫/버블/문서)을 따라간다 */
+.ste-stage .mes {
+    position: relative;
+    display: flex;
+    gap: 10px;
+    width: auto;
+    max-width: none;
+    margin: 0;
+    padding: 10px 14px;
+    opacity: 1 !important;
+    animation: none !important;
+    content-visibility: visible !important;
+    contain: none !important;
+}
+.ste-stage .mes .avatar {
+    flex: 0 0 auto;
+    width: var(--avatar-base-width, 50px);
+    height: var(--avatar-base-height, 50px);
+}
+.ste-stage .mes .avatar img {
+    width: 100%; height: 100%;
+    object-fit: cover;
+    border-radius: var(--avatar-base-border-radius, 50%);
+}
+.ste-stage .mes .mes_block { flex: 1; min-width: 0; }
+.ste-stage .mes .mes_text { overflow-wrap: anywhere; }
+.ste-stage .mes .name_text { font-weight: 700; color: var(--SmartThemeBodyColor); }
+.ste-stage .mes .mes_text p { margin: 0 0 .6em; }
+.ste-stage .mes .mes_text p:last-child { margin-bottom: 0; }
+
+.ste-part { position: relative; }
+.ste-gap { margin: .5em 0; text-align: center; letter-spacing: .5em; opacity: .5; }
+.ste-rm {
+    position: absolute; top: -2px; right: -6px;
+    width: 22px; height: 22px;
+    border: 0; border-radius: 50%;
+    background: rgba(0, 0, 0, .55); color: #fff;
+    font-size: 11px; line-height: 22px; text-align: center;
+    opacity: .6; cursor: pointer;
+}
+.ste-rm:hover { opacity: 1; }
+
+/* 상단바 복제본 */
+.ste-topbar { position: relative; width: 100%; overflow: hidden; }
+.ste-topbar .ste-blurlayer { z-index: 0; }
+.ste-topbar #top-bar,
+.ste-topbar #top-settings-holder {
+    position: absolute !important;
+    inset: 0 !important;
+    width: 100% !important;
+    max-width: none !important;
+    height: 100% !important;
+    margin: 0 !important;
+    transform: none !important;
+    z-index: 1 !important;
+    pointer-events: none;
+}
+
+/* 이미지로 찍을 때 쓰는 화면 밖 복제본 */
+.ste-offscreen { position: fixed; left: -10000px; top: 0; pointer-events: none; }
+
+@media (max-width: 600px) {
+    .ste-overlay { padding: 0; }
+    .ste-dialog { width: 100%; height: 100%; border-radius: 0; border-width: 0; }
+}
