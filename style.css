@@ -48,7 +48,7 @@
 /* ===== 미리보기 창 ===== */
 .ste-overlay {
     position: fixed;
-    inset: 0;
+    top: 0; left: 0; right: 0; bottom: 0;
     z-index: 32000;
     display: flex;
     align-items: center;
@@ -138,7 +138,7 @@
     line-height: 1.45;
     text-align: left;
 }
-.ste-bg { position: absolute; inset: 0; background-color: #14141a; background-size: 100% 100%; background-repeat: no-repeat; }
+.ste-bg { position: absolute; top: 0; left: 0; right: 0; bottom: 0; background-color: #14141a; background-size: 100% 100%; background-repeat: no-repeat; }
 .ste-content { position: relative; z-index: 1; }
 .ste-body { padding: 20px; }
 
@@ -149,8 +149,8 @@
     border-radius: 12px;
     box-shadow: 0 0 5px var(--SmartThemeShadowColor);
 }
-.ste-blurlayer { position: absolute; inset: 0; background-repeat: no-repeat; }
-.ste-tint { position: absolute; inset: 0; background: var(--SmartThemeChatTintColor); }
+.ste-blurlayer { position: absolute; top: 0; left: 0; right: 0; bottom: 0; background-repeat: no-repeat; }
+.ste-tint { position: absolute; top: 0; left: 0; right: 0; bottom: 0; background: var(--SmartThemeChatTintColor); }
 .ste-chat { position: relative; padding: 4px 0; }
 
 .ste-nopanel .ste-panel { border-color: transparent; box-shadow: none; }
@@ -206,7 +206,7 @@
 .ste-topbar #top-bar,
 .ste-topbar #top-settings-holder {
     position: absolute !important;
-    inset: 0 !important;
+    top: 0 !important; left: 0 !important; right: 0 !important; bottom: 0 !important;
     width: 100% !important;
     max-width: none !important;
     height: 100% !important;
@@ -239,4 +239,24 @@
     max-width: none !important;
     margin: 0 !important;
     pointer-events: none;
+}
+
+/* v0.1.4: 옵션 그룹, 구분선, 모서리, 폰트 보정 */
+.ste-opts { flex-wrap: nowrap; flex-direction: column; gap: 8px; max-height: 36vh; overflow: auto; }
+.ste-grp { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; }
+.ste-lab { min-width: 62px; opacity: .65; font-size: .9em; }
+.ste-opts select, .ste-opts input[type="text"] {
+    min-height: 34px; padding: 4px 8px;
+    border: 1px solid var(--SmartThemeBorderColor); border-radius: 8px;
+    background: rgba(127, 127, 127, .18); color: inherit; font: inherit;
+}
+.ste-opts input[type="text"] { width: 9em; }
+.ste-panel { border-radius: var(--ste-radius, 12px); }
+.ste-gap-line { height: 0; margin: .8em 0; border-top: 1px solid var(--SmartThemeBorderColor); opacity: .9; letter-spacing: 0; }
+.ste-gap-none { height: .6em; margin: 0; }
+.ste-gap-custom { letter-spacing: normal; opacity: .7; }
+.ste-rm { pointer-events: auto !important; }
+.ste-fontfix .mes_text, .ste-fontfix .mes_text p, .ste-fontfix .mes_text em, .ste-fontfix .mes_text q,
+.ste-fontfix .mes_text strong, .ste-fontfix .mes_text span, .ste-fontfix .name_text {
+    font-family: var(--ste-font) !important;
 }

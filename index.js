@@ -8,7 +8,14 @@
 
 const KEY = 'excerpt';
 const STAGE_W = 480; // 발췌 이미지의 기준 가로 폭(px)
-const DEFAULTS = { useWindow: true, includeTopbar: false, includeSendbar: false };
+const DEFAULTS = {
+    useWindow: true, includeTopbar: false, includeSendbar: false,
+    showCharName: true, showCharAvatar: true, showUserName: true, showUserAvatar: true,
+    gapStyle: 'dots', gapCustom: '',
+    radius: 'auto',
+};
+const PANEL_RADIUS = { square: 0, soft: 12, round: 28 };
+const BAR_RADIUS = { square: 0, soft: 12, round: 999 };
 // CSS 파일이 덮어써지거나 일부 속성(inset 등)이 안 먹는 환경에서도 창이 보이도록 핵심 배치는 인라인으로 건다
 const OV_STYLE = 'position:fixed!important;left:0!important;top:0!important;margin:0!important;transform:none!important;z-index:100000!important;display:flex!important;box-sizing:border-box;align-items:center;justify-content:center;background:rgba(0,0,0,.65);';
 
@@ -349,7 +356,7 @@ function mountUi() {
                             <div id="excerpt_list" class="menu_button menu_button_icon"><i class="fa-solid fa-list"></i><span>구간 보기</span></div>
                             <div id="excerpt_clear" class="menu_button menu_button_icon"><i class="fa-solid fa-xmark"></i><span>비우기</span></div>
                         </div>
-                        <small>v0.1.3</small>
+                        <small>v0.1.4</small>
                     </div>
                 </div>
             </div>`);
@@ -483,6 +490,73 @@ async function bake(stage) {
 }
 
 /* ---------- 미리보기 ---------- */
+/* --- 원본 CSS(#sheld, #chat 등 id 기반 테마 CSS)가 그대로 먹도록 상위 껍데기를 복제해서 감싼다 --- */
+const RESET_LAYOUT = {
+    position: 'relative', top: 'auto', left: 'auto', right: 'auto', bottom: 'auto',
+    width: '100%', 'max-width': 'none', 'min-width': '0', height: 'auto', 'min-height': '0', 'max-height': 'none',
+    margin: '0', transform: 'none', translate: 'none', display: 'block', overflow: 'visible', flex: 'none',
+    'grid-area': 'auto', float: 'none', opacity: '1', 'z-index': 'auto', contain: 'none',
+    'content-visibility': 'visible', animation: 'none', 'pointer-events': 'none',
+};
+const RESET_LITE = {
+    position: 'relative', top: 'auto', left: 'auto', right: 'auto', bottom: 'auto',
+    width: '100%', 'max-width': 'none', 'min-width': '0', margin: '0', transform: 'none', translate: 'none',
+    opacity: '1', 'pointer-events': 'none',
+};
+const RESET_DECOR = {
+    background: 'none', 'background-color': 'transparent', 'background-image': 'none',
+    border: '0', 'box-shadow': 'none', 'border-radius': '0', padding: '0',
+    'backdrop-filter': 'none', filter: 'none', 'mask-image': 'none', outline: 'none',
+};
+function neutralize(node, mode) {
+    const set = o => { for (const [k, v] of Object.entries(o)) node.style.setProperty(k, v, 'important'); };
+    if (mode === 'lite') { set(RESET_LITE); return; }
+    set(RESET_LAYOUT);
+    set(RESET_DECOR);
+}
+function wrapAncestors(src, inner) {
+    let node = inner;
+    for (let a = src.parentElement; a && a !== document.body && a !== document.documentElement; a = a.parentElement) {
+        const w = a.cloneNode(false);
+        w.removeAttribute('style');
+        w.classList.add('ste-anc');
+        neutralize(w, 'full');
+        w.appendChild(node);
+        node = w;
+    }
+    return node;
+}
+function buildChatTree() {
+    const live = $('#chat');
+    const chatBox = live ? live.cloneNode(false) : document.createElement('div');
+    chatBox.removeAttribute('style');
+    chatBox.classList.add('ste-chat');
+    neutralize(chatBox, 'full');
+    chatBox.style.setProperty('padding', '4px 0', 'important');
+    return { root: live ? wrapAncestors(live, chatBox) : chatBox, chatBox };
+}
+function gapHtml(s) {
+    switch (s.gapStyle) {
+        case 'line': return '<div class="ste-gap ste-gap-line"></div>';
+        case 'stars': return '<div class="ste-gap">✦ ✦ ✦</div>';
+        case 'none': return '<div class="ste-gap ste-gap-none"></div>';
+        case 'custom': return `<div class="ste-gap ste-gap-custom">${esc(s.gapCustom || '')}</div>`;
+        default: return '<div class="ste-gap">⋯</div>';
+    }
+}
+// 테마 폰트가 그대로 안 따라오면 원본 채팅의 실제 폰트를 읽어서 강제로 맞춘다 (원본은 읽기만 함)
+function fixFont(stage) {
+    stage.classList.remove('ste-fontfix');
+    stage.style.removeProperty('--ste-font');
+    const live = $('#chat .mes_text'), mine = $('.mes_text', stage);
+    if (!live || !mine) return;
+    const a = getComputedStyle(live).fontFamily;
+    if (a !== getComputedStyle(mine).fontFamily) {
+        stage.style.setProperty('--ste-font', a);
+        stage.classList.add('ste-fontfix');
+    }
+}
+
 function buildTopbar() {
     const bar = $('#top-bar'), holder = $('#top-settings-holder');
     if (!bar && !holder) return null;
@@ -501,22 +575,25 @@ function buildTopbar() {
     return wrap;
 }
 
-function buildSendbar() {
+function buildSendbar(s) {
     const src = $('#send_form');
     if (!src) return null;
+    const rm = BAR_RADIUS[s.radius];
     const wrap = el('div', 'ste-sendbar');
-    wrap.style.borderRadius = getComputedStyle(src).borderRadius;
+    wrap.style.borderRadius = rm != null ? rm + 'px' : getComputedStyle(src).borderRadius;
     wrap.appendChild(el('div', 'ste-blurlayer'));
     // 복제본이므로 원본 입력창은 그대로. 작성 중인 글은 절대 가져오지 않는다.
     const c = src.cloneNode(true);
     c.querySelectorAll('#qr--bar, #qr--popout, #extensionsMenu, #options, #file_form, script').forEach(n => n.remove());
     c.querySelectorAll('textarea').forEach(t => { t.value = ''; t.textContent = ''; });
     c.setAttribute('inert', '');
-    wrap.appendChild(c);
+    neutralize(c, 'lite');
+    if (rm != null) c.style.setProperty('border-radius', rm + 'px', 'important');
+    wrap.appendChild(wrapAncestors(src, c));
     return wrap;
 }
 
-function renderCards(root, items) {
+function renderCards(root, items, s) {
     const groups = [];
     for (const it of items) {
         const g = groups[groups.length - 1];
@@ -524,16 +601,18 @@ function renderCards(root, items) {
         else groups.push({ ...it, parts: [it] });
     }
     groups.forEach(g => {
+        const showAv = g.isUser ? s.showUserAvatar : s.showCharAvatar;
+        const showName = g.isUser ? s.showUserName : s.showCharName;
         const mes = el('div', 'mes ste-mes');
         mes.setAttribute('is_user', String(g.isUser));
         mes.setAttribute('ch_name', g.name);
         const parts = g.parts.map((p, i) =>
-            `${i ? '<div class="ste-gap">⋯</div>' : ''}<div class="ste-part">${p.html}<button type="button" class="ste-rm ste-noexport" data-rm="${esc(p.key)}" aria-label="이 구간 빼기">✕</button></div>`
+            `${i ? gapHtml(s) : ''}<div class="ste-part">${p.html}<button type="button" class="ste-rm ste-noexport" data-rm="${esc(p.key)}" aria-label="이 구간 빼기">✕</button></div>`
         ).join('');
         mes.innerHTML =
-            `<div class="mesAvatarWrapper"><div class="avatar"><img src="${esc(g.avatar)}" alt=""></div></div>` +
+            (showAv ? `<div class="mesAvatarWrapper"><div class="avatar"><img src="${esc(g.avatar)}" alt=""></div></div>` : '') +
             `<div class="mes_block">` +
-            `<div class="ch_name flex-container"><div class="flex-container alignItemsBaseline"><span class="name_text">${esc(g.name)}</span></div></div>` +
+            (showName ? `<div class="ch_name flex-container"><div class="flex-container alignItemsBaseline"><span class="name_text">${esc(g.name)}</span></div></div>` : '') +
             `<div class="mes_text">${parts}</div></div>`;
         root.appendChild(mes);
     });
@@ -558,6 +637,8 @@ async function renderStage() {
 
     stage.innerHTML = '';
     stage.classList.toggle('ste-nopanel', !s.useWindow);
+    if (s.radius in PANEL_RADIUS) stage.style.setProperty('--ste-radius', PANEL_RADIUS[s.radius] + 'px');
+    else stage.style.removeProperty('--ste-radius');
     stage.appendChild(el('div', 'ste-bg'));
     const content = el('div', 'ste-content');
     stage.appendChild(content);
@@ -568,16 +649,17 @@ async function renderStage() {
     }
     const body = el('div', 'ste-body');
     const panel = el('div', 'ste-panel', '<div class="ste-blurlayer"></div><div class="ste-tint"></div>');
-    const chat = el('div', 'ste-chat');
-    panel.appendChild(chat);
+    const { root: chatRoot, chatBox } = buildChatTree();
+    panel.appendChild(chatRoot);
     body.appendChild(panel);
     content.appendChild(body);
-    renderCards(chat, pv.items);
+    renderCards(chatBox, pv.items, s);
     if (s.includeSendbar) {
-        const sb = buildSendbar();
+        const sb = buildSendbar(s);
         if (sb) body.appendChild(sb);
     }
 
+    fixFont(stage);
     fit();
     await document.fonts?.ready;
     await Promise.all([...stage.querySelectorAll('img')].map(i => (i.complete ? null : new Promise(r => { i.onload = i.onerror = r; }))));
@@ -596,6 +678,15 @@ function setBusy(b) {
     pv.dom.ov.classList.toggle('ste-busy', b);
 }
 
+function syncOptUi(ov, s = getSettings()) {
+    ov.querySelectorAll('[data-opt]').forEach(i => {
+        if (i.type === 'checkbox') i.checked = !!s[i.dataset.opt];
+        else i.value = s[i.dataset.opt] ?? '';
+    });
+    const c = $('[data-opt="gapCustom"]', ov);
+    if (c) c.style.display = s.gapStyle === 'custom' ? '' : 'none';
+}
+
 function openPreview(items) {
     if (!items.length) return;
     closePreview(false);
@@ -612,9 +703,37 @@ function openPreview(items) {
             </div>
             <div class="ste-scroll"><div class="ste-fit"><div class="ste-scale"><div class="ste-stage"></div></div></div></div>
             <div class="ste-opts">
-                <label><input type="checkbox" data-opt="useWindow"> 메시지창 디자인</label>
-                <label><input type="checkbox" data-opt="includeTopbar"> 상단바 디자인</label>
-                <label><input type="checkbox" data-opt="includeSendbar"> 하단 메시지창 디자인</label>
+                <div class="ste-grp"><span class="ste-lab">디자인</span>
+                    <label><input type="checkbox" data-opt="useWindow"> 메시지창</label>
+                    <label><input type="checkbox" data-opt="includeTopbar"> 상단바</label>
+                    <label><input type="checkbox" data-opt="includeSendbar"> 하단 메시지창</label>
+                </div>
+                <div class="ste-grp"><span class="ste-lab">캐릭터</span>
+                    <label><input type="checkbox" data-opt="showCharName"> 이름</label>
+                    <label><input type="checkbox" data-opt="showCharAvatar"> 사진</label>
+                </div>
+                <div class="ste-grp"><span class="ste-lab">유저</span>
+                    <label><input type="checkbox" data-opt="showUserName"> 이름</label>
+                    <label><input type="checkbox" data-opt="showUserAvatar"> 사진</label>
+                </div>
+                <div class="ste-grp"><span class="ste-lab">구간 사이</span>
+                    <select data-opt="gapStyle">
+                        <option value="dots">⋯ 점</option>
+                        <option value="line">수평선</option>
+                        <option value="stars">✦ ✦ ✦</option>
+                        <option value="none">없음</option>
+                        <option value="custom">직접 입력</option>
+                    </select>
+                    <input type="text" data-opt="gapCustom" maxlength="30" placeholder="구분 문구">
+                </div>
+                <div class="ste-grp"><span class="ste-lab">모서리</span>
+                    <select data-opt="radius">
+                        <option value="auto">테마 기본</option>
+                        <option value="square">각지게</option>
+                        <option value="soft">살짝 둥글게</option>
+                        <option value="round">완전 둥글게</option>
+                    </select>
+                </div>
             </div>
             <div class="ste-actions">
                 <button type="button" data-act="more"><i class="fa-solid fa-plus"></i> 더 추가</button>
@@ -640,7 +759,9 @@ function openPreview(items) {
             fit();
         }
     });
-    ov.querySelectorAll('[data-opt]').forEach(i => { i.checked = !!s[i.dataset.opt]; });
+    syncOptUi(ov, s);
+    // 복제본 안의 요소가 실리태번 쪽 클릭/터치 핸들러를 건드리지 않도록 이벤트를 창 안에서 끊는다
+    ['click', 'dblclick', 'mousedown', 'mouseup', 'touchstart', 'touchend', 'pointerdown', 'pointerup'].forEach(t => ov.addEventListener(t, e => e.stopPropagation()));
 
     ov.addEventListener('click', e => {
         if (e.target === ov) return Date.now() - pv.openedAt > 500 ? closePreview(true) : undefined;
@@ -661,12 +782,23 @@ function openPreview(items) {
         } else if (act === 'save') doSave();
         else if (act === 'copy') doCopy();
     });
+    const applyOpt = o => {
+        const st = getSettings();
+        st[o.dataset.opt] = o.type === 'checkbox' ? o.checked : o.value;
+        saveSettings();
+        syncOptUi(ov, st);
+        renderStage().catch(err => console.error('[Excerpt] render', err));
+    };
     ov.addEventListener('change', e => {
         const o = e.target.closest('[data-opt]');
+        if (o && o.type !== 'text') applyOpt(o);
+    });
+    let optTimer = 0;
+    ov.addEventListener('input', e => {
+        const o = e.target.closest('input[type="text"][data-opt]');
         if (!o) return;
-        getSettings()[o.dataset.opt] = o.checked;
-        saveSettings();
-        renderStage().catch(err => console.error('[Excerpt] render', err));
+        clearTimeout(optTimer);
+        optTimer = setTimeout(() => applyOpt(o), 350);
     });
     pv.onKey = e => { if (e.key === 'Escape') closePreview(true); };
     document.addEventListener('keydown', pv.onKey);
