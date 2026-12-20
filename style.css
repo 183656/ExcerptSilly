@@ -354,3 +354,12 @@
 /* v0.1.10 */
 .ste-nopseudo::before, .ste-nopseudo::after,
 .ste-nopseudo *::before, .ste-nopseudo *::after { content: none !important; }
+
+/* v0.1.11 */
+.ste-mzbar .ste-mzsel, .ste-mzbar .ste-mzact { display: inline-flex; gap: 8px; }
+.ste-mzbar .ste-mzact { display: none; }
+.ste-mzbar.act .ste-mzact { display: inline-flex; }
+.ste-mzbar.act .ste-mzsel { display: none; }
+.ste-stage:not(.ste-mzshow) .ste-mzov.on { outline: 2px dashed var(--SmartThemeBodyColor); outline-offset: 1px; }
+.ste-stage .ste-mz { cursor: pointer; }
+.ste-ron { flex: 0 0 auto; width: 20px; height: 20px; margin: 0 2px 0 0; }

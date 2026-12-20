@@ -9,11 +9,11 @@
 const KEY = 'excerpt';
 const STAGE_W = 480; // 발췌 이미지의 기준 가로 폭(px)
 const DEFAULTS = {
-    useWindow: true, includeTopbar: false, includeSendbar: false,
+    useWindow: true, useMesBox: false, includeTopbar: false, includeSendbar: false,
     showCharName: true, showCharAvatar: true, showUserName: true, showUserAvatar: true,
     gapStyle: 'dots', gapCustom: '',
     radius: 'soft', radiusCustom: '24',
-    replaceOn: true, rules: [{ find: '@persona', repl: '@user' }], findWords: [], replWords: [],
+    replaceOn: true, rules: [{ find: '@persona', repl: '@user', on: true }], findWords: [], replWords: [],
     mosaicSize: '4', mosaicMode: 'pixel', mosaicColor: '#C7CEEA', themeName: '',
 };
 const FRAME_RADIUS = { square: 0, soft: 16 }; // 발췌 이미지 전체 모서리 (custom 은 직접 입력)
@@ -362,7 +362,7 @@ function mountUi() {
                             <div id="excerpt_list" class="menu_button menu_button_icon"><i class="fa-solid fa-list"></i><span>구간 보기</span></div>
                             <div id="excerpt_clear" class="menu_button menu_button_icon"><i class="fa-solid fa-xmark"></i><span>비우기</span></div>
                         </div>
-                        <small>v0.1.10</small>
+                        <small>v0.1.11</small>
                     </div>
                 </div>
             </div>`);
@@ -514,6 +514,10 @@ const RESET_DECOR = {
     border: '0', 'box-shadow': 'none', 'border-radius': '0', padding: '0',
     'backdrop-filter': 'none', filter: 'none', 'mask-image': 'none', outline: 'none',
 };
+const RESET_MES = {
+    background: 'none', 'background-color': 'transparent', 'background-image': 'none',
+    border: '0', 'box-shadow': 'none', 'border-radius': '0', 'backdrop-filter': 'none', filter: 'none',
+};
 function neutralize(node, mode) {
     const set = o => { for (const [k, v] of Object.entries(o)) node.style.setProperty(k, v, 'important'); };
     if (mode === 'lite') { set(RESET_LITE); return; }
@@ -606,7 +610,8 @@ function speakerNames(items, isUser) {
 function resolveFind(v, items) {
     if (v === '@persona') return speakerNames(items, true);
     if (v === '@char') return speakerNames(items, false);
-    return typeof v === 'string' && v.startsWith('c:') ? [v.slice(2)] : [];
+    // 직접 입력: 콤마로 여러 단어를 적으면 전부 같은 단어로 치환
+    return typeof v === 'string' && v.startsWith('c:') ? v.slice(2).split(',').map(x => x.trim()).filter(Boolean) : [];
 }
 function resolveRepl(v) {
     if (v === '@user') return '{{user}}';
@@ -617,6 +622,7 @@ function buildReplacer(s, items) {
     if (!s.replaceOn) return null;
     const map = new Map();
     for (const r of s.rules || []) {
+        if (r.on === false) continue;
         const t = resolveRepl(r.repl);
         for (const f of resolveFind(r.find, items)) if (f && f !== t && !map.has(f)) map.set(f, t);
     }
@@ -639,7 +645,7 @@ function ruleOptions(kind, current, items) {
         const nm = (v) => { const n = resolveFind(v, items); return n.length ? n.join(', ') : '감지 안 됨'; };
         opts.push(['@persona', `페르소나 이름 (${nm('@persona')})`]);
         opts.push(['@char', `캐릭터 이름 (${nm('@char')})`]);
-        st.findWords.forEach(w => opts.push(['c:' + w, w]));
+        st.findWords.forEach(w => opts.push(['c:' + w, w.split(',').map(x => x.trim()).filter(Boolean).join(', ')]));
     } else {
         opts.push(['@user', '{{user}}']);
         opts.push(['@char', '{{char}}']);
@@ -653,16 +659,19 @@ function renderRulesUi(ov) {
     const box = $('.ste-rules', ov);
     if (!pv || !box) return;
     const st = getSettings();
-    const del = (kind, i, val) => (String(val).startsWith('c:')
-        ? `<button type="button" class="ste-mini ste-edit-only" data-act="rule-delword" data-i="${i}" data-k="${kind}" aria-label="저장한 단어 삭제"><i class="fa-solid fa-trash-can"></i></button>` : '');
+    const btns = (kind, i, val) => (String(val).startsWith('c:')
+        ? `<button type="button" class="ste-mini ste-edit-only" data-act="rule-editword" data-i="${i}" data-k="${kind}" aria-label="저장한 단어 수정"><i class="fa-solid fa-pen"></i></button>` +
+          `<button type="button" class="ste-mini ste-edit-only" data-act="rule-delword" data-i="${i}" data-k="${kind}" aria-label="저장한 단어 삭제"><i class="fa-solid fa-trash-can"></i></button>` : '');
     box.innerHTML = st.rules.map((r, i) => {
-        const inputRow = pv.ruleInput && pv.ruleInput.i === i
-            ? `<div class="ste-rule-input"><input type="text" data-ri maxlength="40" placeholder="${pv.ruleInput.kind === 'find' ? '찾을 단어' : '바꿀 단어'}">` +
-              `<button type="button" class="ste-mini" data-act="rule-ok">추가</button><button type="button" class="ste-mini" data-act="rule-cancel">취소</button></div>` : '';
-        return `<div class="ste-rule"><select data-rf="${i}">${ruleOptions('find', r.find, pv.items)}</select>${del('find', i, r.find)}` +
-            `<span class="ste-arrow">→</span><select data-rr="${i}">${ruleOptions('repl', r.repl, pv.items)}</select>${del('repl', i, r.repl)}` +
+        const ri = pv.ruleInput && pv.ruleInput.i === i ? pv.ruleInput : null;
+        const inputRow = ri
+            ? `<div class="ste-rule-input"><input type="text" data-ri maxlength="120" value="${esc(ri.old ?? '')}" placeholder="${ri.kind === 'find' ? '찾을 단어 (여러 개는 콤마로)' : '바꿀 단어'}">` +
+              `<button type="button" class="ste-mini" data-act="rule-ok">${ri.old != null ? '저장' : '추가'}</button><button type="button" class="ste-mini" data-act="rule-cancel">취소</button></div>` : '';
+        return `<div class="ste-rule"><input type="checkbox" class="ste-ron" data-ron="${i}"${r.on === false ? '' : ' checked'} aria-label="이 규칙 사용">` +
+            `<select data-rf="${i}">${ruleOptions('find', r.find, pv.items)}</select>${btns('find', i, r.find)}` +
+            `<span class="ste-arrow">→</span><select data-rr="${i}">${ruleOptions('repl', r.repl, pv.items)}</select>${btns('repl', i, r.repl)}` +
             `<button type="button" class="ste-mini ste-edit-only" data-act="rmrule" data-i="${i}" aria-label="규칙 삭제"><i class="fa-solid fa-xmark"></i></button></div>${inputRow}`;
-    }).join('') || '<small>규칙이 없어요. ＋ 규칙 추가를 눌러주세요.</small>';
+    }).join('') || '<small>규칙이 없어요. 편집(✏️)에서 ＋ 규칙 추가를 눌러주세요.</small>';
     $('[data-ri]', box)?.focus();
 }
 function ruleChanged(sel, kind) {
@@ -680,20 +689,33 @@ function ruleChanged(sel, kind) {
 function ruleAct(act, b) {
     const pv = state.preview, st = getSettings();
     const i = Number(b.dataset.i);
-    if (act === 'addrule') st.rules.push({ find: '@persona', repl: '@user' });
+    const keyOf = k => (k === 'find' ? 'find' : 'repl');
+    if (act === 'addrule') st.rules.push({ find: '@persona', repl: '@user', on: true });
     else if (act === 'rmrule') st.rules.splice(i, 1);
     else if (act === 'rule-cancel') pv.ruleInput = null;
-    else if (act === 'rule-ok') {
+    else if (act === 'rule-editword') {
+        const kind = b.dataset.k;
+        pv.ruleInput = { i, kind, old: String(st.rules[i]?.[keyOf(kind)] || '').slice(2) };
+    } else if (act === 'rule-ok') {
         const v = ($('[data-ri]', pv.dom.ov)?.value || '').trim();
         const ri = pv.ruleInput;
         pv.ruleInput = null;
         if (v && ri && st.rules[ri.i]) {
+            const key = keyOf(ri.kind);
             const list = ri.kind === 'find' ? st.findWords : st.replWords;
-            if (!list.includes(v)) list.push(v);
-            st.rules[ri.i][ri.kind === 'find' ? 'find' : 'repl'] = 'c:' + v;
+            if (ri.old != null) {
+                const at = list.indexOf(ri.old);
+                if (list.includes(v) && v !== ri.old) { if (at >= 0) list.splice(at, 1); }
+                else if (at >= 0) list[at] = v;
+                else list.push(v);
+                st.rules.forEach(r => { if (r[key] === 'c:' + ri.old) r[key] = 'c:' + v; });
+            } else {
+                if (!list.includes(v)) list.push(v);
+                st.rules[ri.i][key] = 'c:' + v;
+            }
         }
     } else if (act === 'rule-delword') {
-        const kind = b.dataset.k, key = kind === 'find' ? 'find' : 'repl';
+        const kind = b.dataset.k, key = keyOf(kind);
         const word = String(st.rules[i]?.[key] || '').slice(2);
         const list = kind === 'find' ? st.findWords : st.replWords;
         const at = list.indexOf(word);
@@ -718,8 +740,8 @@ function applyMarks(root, marks) {
     const ranges = [];
     for (const m of marks) {
         const idx = allIndexes(plain, m.text);
-        if (m.all) idx.forEach(i => ranges.push([i, i + m.text.length]));
-        else if (idx[m.nth] !== undefined) ranges.push([idx[m.nth], idx[m.nth] + m.text.length]);
+        if (m.all) idx.forEach(i => ranges.push([i, i + m.text.length, m]));
+        else if (idx[m.nth] !== undefined) ranges.push([idx[m.nth], idx[m.nth] + m.text.length, m]);
     }
     if (!ranges.length) return;
     ranges.sort((a, b) => a[0] - b[0]);
@@ -727,7 +749,7 @@ function applyMarks(root, marks) {
     for (const r of ranges) {
         const last = merged[merged.length - 1];
         if (last && r[0] <= last[1]) last[1] = Math.max(last[1], r[1]);
-        else merged.push([r[0], r[1]]);
+        else merged.push([r[0], r[1], r[2]]);
     }
     const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     const nodes = [];
@@ -742,11 +764,15 @@ function applyMarks(root, marks) {
         if (!cuts.length) continue;
         const frag = document.createDocumentFragment();
         let pos = ns;
-        for (const [a, b] of cuts) {
+        for (const [a, b, mk] of cuts) {
             const from = Math.max(a, ns), to = Math.min(b, ne);
             if (from > pos) frag.append(text.slice(pos - ns, from - ns));
             const sp = document.createElement('span');
             sp.className = 'ste-mz';
+            sp.dataset.mid = String(mk.id ?? '');
+            if (mk.mode) sp.dataset.mode = mk.mode;
+            if (mk.color) sp.dataset.color = mk.color;
+            if (mk.size) sp.dataset.size = String(mk.size);
             sp.textContent = text.slice(from - ns, to - ns);
             frag.append(sp);
             pos = to;
@@ -795,9 +821,13 @@ function mzRects(stageEl) {
     stageEl.querySelectorAll('.ste-mz').forEach(sp => {
         const cs = getComputedStyle(sp.parentElement || sp);
         const fs = parseFloat(cs.fontSize) || 15;
+        const d = sp.dataset;
         for (const r of sp.getClientRects()) {
             if (r.width < 1 || r.height < 1) continue;
-            out.push({ x: (r.left - sr.left) / k, y: (r.top - sr.top) / k, w: r.width / k, h: r.height / k, fs, col: cs.color });
+            out.push({
+                x: (r.left - sr.left) / k, y: (r.top - sr.top) / k, w: r.width / k, h: r.height / k, fs, col: cs.color,
+                mid: d.mid, mode: d.mode, color: d.color, size: d.size,
+            });
         }
     });
     return out;
@@ -834,11 +864,12 @@ function showMzBar() {
     if (!pv) return;
     const bar = $('.ste-mzbar', pv.dom.ov);
     const sel = pv.mzSel;
-    bar.classList.toggle('on', !!sel);
-    if (sel) {
-        const t = sel.map(x => x.text).join(' / ');
-        $('.ste-mzbar-text', bar).textContent = '“' + (t.length > 22 ? t.slice(0, 22) + '…' : t) + '”';
-    }
+    const act = pv.mzActive != null ? pv.marks.find(m => m.id === pv.mzActive) : null;
+    bar.classList.toggle('on', !!(sel || act));
+    bar.classList.toggle('act', !!act && !sel);
+    const cut22 = t => (t.length > 22 ? t.slice(0, 22) + '…' : t);
+    if (sel) $('.ste-mzbar-text', bar).textContent = '“' + cut22(sel.map(x => x.text).join(' / ')) + '”';
+    else if (act) $('.ste-mzbar-text', bar).textContent = '“' + cut22(act.text) + '” ' + (act.mode === 'solid' ? '단색' : '모자이크');
 }
 function updateMzUi() {
     const pv = state.preview;
@@ -847,21 +878,29 @@ function updateMzUi() {
 }
 function mzAct(act) {
     const pv = state.preview;
+    const st = getSettings();
+    const style = () => ({ id: ++pv.mzSeq, mode: st.mosaicMode, color: st.mosaicColor, size: st.mosaicSize });
     if (act === 'mz-one' || act === 'mz-all') {
         const sel = pv.mzSel;
         if (!sel) return toast('info', '먼저 가릴 글을 드래그해서 선택하세요');
         for (const m of sel) {
             if (act === 'mz-all') {
-                if (!pv.marks.some(x => x.all && x.text === m.text)) pv.marks.push({ all: true, text: m.text });
+                if (!pv.marks.some(x => x.all && x.text === m.text)) pv.marks.push({ all: true, text: m.text, ...style() });
             } else if (!pv.marks.some(x => !x.all && x.partKey === m.partKey && x.text === m.text && x.nth === m.nth)) {
-                pv.marks.push({ ...m });
+                pv.marks.push({ ...m, ...style() }); // 지금 고른 모양/색/크기를 이 모자이크가 기억한다
             }
         }
         clearSelection();
         pv.mzSel = null;
-        showMzBar();
-    } else if (act === 'mz-undo') pv.marks.pop();
-    else if (act === 'mz-clear') pv.marks = [];
+    } else if (act === 'mz-del') {
+        pv.marks = pv.marks.filter(x => x.id !== pv.mzActive);
+        pv.mzActive = null;
+    } else if (act === 'mz-restyle') {
+        const mk = pv.marks.find(x => x.id === pv.mzActive);
+        if (mk) { mk.mode = st.mosaicMode; mk.color = st.mosaicColor; mk.size = st.mosaicSize; }
+    } else if (act === 'mz-undo') { pv.marks.pop(); pv.mzActive = null; }
+    else if (act === 'mz-clear') { pv.marks = []; pv.mzActive = null; }
+    showMzBar();
     updateMzUi();
     renderStage().catch(err => console.error('[Excerpt] render', err));
 }
@@ -909,16 +948,17 @@ function refreshMosaic() {
     const stage = pv.dom.stage;
     stage.querySelectorAll('.ste-mzov').forEach(n => n.remove());
     const st = getSettings();
-    const size = parseInt(st.mosaicSize, 10) || 4;
     const sc = Math.min(2, window.devicePixelRatio || 1);
     for (const r of mzRects(stage)) {
         const b = mzBox(r);
         const c = document.createElement('canvas');
         c.width = Math.ceil(b.w * sc);
         c.height = Math.ceil(b.h * sc);
-        c.className = 'ste-mzov ste-noexport';
+        c.className = 'ste-mzov' + (pv.mzActive != null && String(pv.mzActive) === r.mid ? ' on' : '');
         c.style.cssText = `left:${b.x}px;top:${b.y}px;width:${b.w}px;height:${b.h}px;`;
-        drawMosaic(c.getContext('2d'), b.w, b.h, sc, size, st.mosaicColor, st.mosaicMode, b.seed, r.col);
+        drawMosaic(c.getContext('2d'), b.w, b.h, sc,
+            parseInt(r.size, 10) || parseInt(st.mosaicSize, 10) || 4,
+            r.color || st.mosaicColor, r.mode || st.mosaicMode, b.seed, r.col);
         stage.appendChild(c);
     }
 }
@@ -964,6 +1004,8 @@ function inlineStyles(root) {
             return;
         }
         o.e.setAttribute('style', o.css);
+        o.e.removeAttribute('class');
+        o.e.removeAttribute('id');
         if (o.pre) {
             const sp = document.createElement('span');
             sp.setAttribute('style', o.pre.css);
@@ -1031,6 +1073,7 @@ function renderCards(root, items, s, opt = {}) {
         const mes = el('div', 'mes ste-mes');
         mes.setAttribute('is_user', String(g.isUser));
         mes.setAttribute('ch_name', rep(g.name));
+        if (!s.useMesBox) for (const [k, v] of Object.entries(RESET_MES)) mes.style.setProperty(k, v, 'important');
         if (!showAv) {
             // 사진이 없으면 글이 가장자리에 붙어 보이므로 좌우 여백을 조금 더 준다
             mes.style.setProperty('padding-left', basePad + 10 + 'px', 'important');
@@ -1145,8 +1188,10 @@ function openPreview(items) {
             </div>
             <div class="ste-scroll"><div class="ste-fit"><div class="ste-scale"><div class="ste-stage"></div></div></div></div>
             <div class="ste-mzbar"><span class="ste-mzbar-text"></span>
-                <button type="button" class="ste-mini" data-act="mz-one">가리기</button>
-                <button type="button" class="ste-mini" data-act="mz-all">같은 글 모두</button>
+                <span class="ste-mzsel"><button type="button" class="ste-mini" data-act="mz-one">가리기</button>
+                <button type="button" class="ste-mini" data-act="mz-all">같은 글 모두</button></span>
+                <span class="ste-mzact"><button type="button" class="ste-mini" data-act="mz-del">해제</button>
+                <button type="button" class="ste-mini" data-act="mz-restyle">지금 설정으로 바꾸기</button></span>
             </div>
             <div class="ste-opts">
                 <div class="ste-grp"><span class="ste-lab">테마</span>
@@ -1154,6 +1199,7 @@ function openPreview(items) {
                 </div>
                 <div class="ste-grp"><span class="ste-lab">디자인</span>
                     <label><input type="checkbox" data-opt="useWindow"> 메시지창</label>
+                    <label><input type="checkbox" data-opt="useMesBox"> 메시지 박스</label>
                     <label><input type="checkbox" data-opt="includeTopbar"> 상단바</label>
                     <label><input type="checkbox" data-opt="includeSendbar"> 하단 메시지창</label>
                 </div>
@@ -1244,13 +1290,30 @@ function openPreview(items) {
         }
     });
     syncOptUi(ov, s);
-    Object.assign(pv, { marks: [], ruleInput: null, mzSel: null, pressUntil: 0, mzToken: 0 });
+    Object.assign(pv, { marks: [], ruleInput: null, mzSel: null, mzActive: null, mzSeq: 0, pressUntil: 0, mzToken: 0 });
     renderRulesUi(ov);
     // 복제본 안의 요소가 실리태번 쪽 클릭/터치 핸들러를 건드리지 않도록 이벤트를 창 안에서 끊는다
     ['click', 'dblclick', 'mousedown', 'mouseup', 'touchstart', 'touchend', 'pointerdown', 'pointerup'].forEach(t => ov.addEventListener(t, e => e.stopPropagation()));
 
     ov.addEventListener('click', e => {
         if (e.target === ov) return Date.now() - pv.openedAt > 500 ? closePreview(true) : undefined;
+        // 가려진 글을 누르면 그 모자이크만 해제/스타일 변경할 수 있다
+        const mzEl = e.target.closest('.ste-mz');
+        if (mzEl && (getSelection()?.isCollapsed ?? true)) {
+            const id = Number(mzEl.dataset.mid);
+            if (pv.marks.some(m => m.id === id)) {
+                pv.mzActive = id;
+                pv.mzSel = null;
+                showMzBar();
+                refreshMosaic();
+                return;
+            }
+        }
+        if (pv.mzActive != null && !e.target.closest('.ste-mzbar')) {
+            pv.mzActive = null;
+            showMzBar();
+            refreshMosaic();
+        }
         const rm = e.target.closest('[data-rm]');
         if (rm) {
             pv.items = pv.items.filter(i => i.key !== rm.dataset.rm);
@@ -1297,6 +1360,13 @@ function openPreview(items) {
         renderStage().catch(err => console.error('[Excerpt] render', err));
     };
     ov.addEventListener('change', e => {
+        const ron = e.target.closest('[data-ron]');
+        if (ron) {
+            const st = getSettings();
+            if (st.rules[Number(ron.dataset.ron)]) st.rules[Number(ron.dataset.ron)].on = ron.checked;
+            saveSettings();
+            return renderStage().catch(err => console.error('[Excerpt] render', err));
+        }
         const rf = e.target.closest('[data-rf]'), rr = e.target.closest('[data-rr]');
         if (rf || rr) return ruleChanged(rf || rr, rf ? 'find' : 'repl');
         const o = e.target.closest('[data-opt]');
@@ -1369,11 +1439,15 @@ async function getH2C() {
 
 async function renderStageCanvas(stage, scaleOverride) {
     const h2c = await getH2C();
+    refreshMosaic(); // 최신 모자이크 캔버스 보장
     // 보이는 미리보기(확대/축소 중)를 직접 찍지 않고, 원본 크기의 복제본을 화면 밖에서 찍는다
     const host = el('div', 'ste-offscreen');
     const clone = stage.cloneNode(true);
     clone.querySelectorAll('.ste-noexport').forEach(n => n.remove());
-    clone.classList.add('ste-mzshow'); // 복제본에서만 글자를 보이게 → 찍은 뒤 픽셀화로 지운다
+    clone.classList.add('ste-mzshow');
+    // 캔버스는 복제해도 그림이 복사되지 않으므로 직접 옮긴다
+    const srcCv = stage.querySelectorAll('canvas.ste-mzov'), dstCv = clone.querySelectorAll('canvas.ste-mzov');
+    srcCv.forEach((c, i) => { dstCv[i]?.getContext('2d').drawImage(c, 0, 0); });
     host.appendChild(clone);
     document.body.appendChild(host);
     try {
@@ -1382,16 +1456,6 @@ async function renderStageCanvas(stage, scaleOverride) {
         const H = clone.offsetHeight;
         const sc = scaleOverride || Math.max(1, Math.min(2, Math.sqrt(14e6 / (STAGE_W * H))));
         const canvas = await h2c(clone, { scale: sc, useCORS: true, backgroundColor: null, logging: false });
-        const st = getSettings();
-        const size = parseInt(st.mosaicSize, 10) || 4;
-        const c2 = canvas.getContext('2d');
-        for (const r of mzRects(clone)) {
-            const b = mzBox(r);
-            c2.save();
-            c2.translate(b.x * sc, b.y * sc);
-            drawMosaic(c2, b.w, b.h, sc, size, st.mosaicColor, st.mosaicMode, b.seed, r.col);
-            c2.restore();
-        }
         return { canvas, sc };
     } finally {
         host.remove();
