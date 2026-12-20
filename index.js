@@ -362,7 +362,7 @@ function mountUi() {
                             <div id="excerpt_list" class="menu_button menu_button_icon"><i class="fa-solid fa-list"></i><span>구간 보기</span></div>
                             <div id="excerpt_clear" class="menu_button menu_button_icon"><i class="fa-solid fa-xmark"></i><span>비우기</span></div>
                         </div>
-                        <small>v0.1.9</small>
+                        <small>v0.1.10</small>
                     </div>
                 </div>
             </div>`);
@@ -541,7 +541,7 @@ function buildChatTree(keepDecor) {
     chatBox.classList.add('ste-chat');
     neutralize(chatBox, mode);
     if (!keepDecor) chatBox.style.setProperty('padding', '4px 0', 'important');
-    return { root: live ? wrapAncestors(live, chatBox, mode) : chatBox, chatBox };
+    return { root: live ? wrapAncestors(live, chatBox, 'full') : chatBox, chatBox };
 }
 
 /* ---------- 테마 (발췌 디자인에만 적용, 실제 화면 테마는 건드리지 않음) ---------- */
@@ -923,6 +923,63 @@ function refreshMosaic() {
     }
 }
 
+/* --- 복제본이 스타일시트에 의존하지 않도록, 지금 화면에서 계산된 스타일을 요소마다 직접 박는다 --- */
+function cssOf(cs) {
+    let t = '';
+    for (let i = 0; i < cs.length; i++) {
+        const n = cs[i];
+        if (n === 'content' || n.startsWith('transition') || n.startsWith('animation')) continue;
+        t += `${n}:${cs.getPropertyValue(n)};`;
+    }
+    return t + 'transition:none;animation:none;';
+}
+function inlineStyles(root) {
+    const els = [root, ...root.querySelectorAll('*')];
+    // 1단계: DOM 을 바꾸기 전에 전부 읽는다
+    const plan = els.map(e => {
+        const o = { e, css: cssOf(getComputedStyle(e)), pre: null, post: null };
+        if (e.tagName === 'TEXTAREA') {
+            o.ph = e.getAttribute('placeholder') || '';
+            o.phColor = getComputedStyle(e, '::placeholder').color;
+        }
+        for (const w of ['before', 'after']) {
+            const ps = getComputedStyle(e, '::' + w);
+            const c = ps.content;
+            if (c && c !== 'none' && c !== 'normal' && ps.display !== 'none') {
+                const m = /^(["'])([\s\S]*)\1$/.exec(c);
+                o[w === 'before' ? 'pre' : 'post'] = { text: m ? m[2].replace(/\\(["'\\])/g, '$1') : '', css: cssOf(ps) };
+            }
+        }
+        return o;
+    });
+    // 2단계: 적용 (::before/::after 는 진짜 span 으로, textarea 는 안내문구가 보이는 div 로)
+    plan.forEach(o => {
+        if (o.e.tagName === 'TEXTAREA') {
+            const d = document.createElement('div');
+            d.setAttribute('style', o.css);
+            d.style.color = o.phColor;
+            d.style.whiteSpace = 'pre-wrap';
+            d.textContent = o.ph;
+            o.e.replaceWith(d);
+            return;
+        }
+        o.e.setAttribute('style', o.css);
+        if (o.pre) {
+            const sp = document.createElement('span');
+            sp.setAttribute('style', o.pre.css);
+            sp.textContent = o.pre.text;
+            o.e.insertBefore(sp, o.e.firstChild);
+        }
+        if (o.post) {
+            const sp = document.createElement('span');
+            sp.setAttribute('style', o.post.css);
+            sp.textContent = o.post.text;
+            o.e.appendChild(sp);
+        }
+    });
+    root.classList.add('ste-nopseudo'); // 진짜 span 으로 옮겼으니 원래 가상요소는 끈다
+}
+
 function buildTopbar() {
     const bar = $('#top-bar'), holder = $('#top-settings-holder');
     if (!bar && !holder) return null;
@@ -1022,7 +1079,7 @@ async function renderStage() {
         if (tb) content.appendChild(tb);
     }
     const body = el('div', 'ste-body');
-    const panel = el('div', 'ste-panel');
+    const panel = el('div', 'ste-panel', '<div class="ste-blurlayer"></div>');
     const liveChat = $('#chat');
     panel.style.borderRadius = s.useWindow && liveChat ? getComputedStyle(liveChat).borderRadius : '0';
     const { root: chatRoot, chatBox } = buildChatTree(!!s.useWindow);
@@ -1032,7 +1089,10 @@ async function renderStage() {
     renderCards(chatBox, pv.items, s, { fn: buildReplacer(s, pv.items), marks: pv.marks });
     if (s.includeSendbar) {
         const sb = buildSendbar(s);
-        if (sb) body.appendChild(sb);
+        if (sb) {
+            body.appendChild(sb);
+            try { inlineStyles(sb.lastElementChild); } catch (err) { console.error('[Excerpt] inline', err); }
+        }
     }
 
     fixFont(stage);

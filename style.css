@@ -350,3 +350,7 @@
     border: 2px solid transparent; box-shadow: 0 0 0 1px var(--SmartThemeBorderColor);
 }
 .ste-sw.on { border-color: var(--SmartThemeBodyColor); }
+
+/* v0.1.10 */
+.ste-nopseudo::before, .ste-nopseudo::after,
+.ste-nopseudo *::before, .ste-nopseudo *::after { content: none !important; }
