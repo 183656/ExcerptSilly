@@ -38,6 +38,8 @@ const state = {
     selTimer: 0,
     preview: null,
     pu: null,        // power-user 설정(테마 목록) 폴백
+    themes: [],      // 읽어 둔 테마 목록
+    themesTried: false,
 };
 
 /* ---------- helpers ---------- */
@@ -363,7 +365,7 @@ function mountUi() {
                             <div id="excerpt_list" class="menu_button menu_button_icon"><i class="fa-solid fa-list"></i><span>구간 보기</span></div>
                             <div id="excerpt_clear" class="menu_button menu_button_icon"><i class="fa-solid fa-xmark"></i><span>비우기</span></div>
                         </div>
-                        <small>v0.1.12</small>
+                        <small>v0.1.13</small>
                     </div>
                 </div>
             </div>`);
@@ -558,11 +560,44 @@ const THEME_VARS = {
     shadow_color: '--SmartThemeShadowColor', border_color: '--SmartThemeBorderColor',
 };
 function getThemes() {
-    const l = ctx()?.powerUserSettings?.themes ?? state.pu?.themes;
-    return Array.isArray(l) ? l : [];
+    const live = ctx()?.powerUserSettings?.themes ?? state.pu?.themes;
+    if (Array.isArray(live) && live.length) return live;
+    return state.themes || [];
+}
+// 테마 목록을 여러 경로로 읽는다: ① getContext ② power-user.js ③ 서버 설정(/api/settings/get)
+async function loadThemes() {
+    const live = ctx()?.powerUserSettings?.themes ?? state.pu?.themes;
+    if (Array.isArray(live) && live.length) { state.themesTried = true; return live; }
+    try {
+        const c = ctx();
+        const res = await fetch('/api/settings/get', {
+            method: 'POST',
+            headers: c?.getRequestHeaders?.() ?? { 'Content-Type': 'application/json' },
+            body: JSON.stringify({}),
+        });
+        const data = await res.json();
+        const st = typeof data.settings === 'string' ? JSON.parse(data.settings) : data.settings;
+        if (Array.isArray(st?.power_user?.themes)) state.themes = st.power_user.themes;
+    } catch (e) { console.warn('[Excerpt] themes fetch', e); }
+    state.themesTried = true;
+    return state.themes;
 }
 function themeOptionsHtml() {
-    return '<option value="">현재 테마</option>' + getThemes().map(t => `<option value="${esc(t.name)}">${esc(t.name)}</option>`).join('');
+    const cur = ctx()?.powerUserSettings?.theme ?? state.pu?.theme;
+    const list = getThemes();
+    return `<option value="">현재 테마${cur ? ` (${esc(cur)})` : ''}</option>` +
+        list.map(t => `<option value="${esc(t.name)}">${esc(t.name)}</option>`).join('') +
+        (state.themesTried && !list.length ? '<option value="" disabled>(저장된 테마를 읽지 못했어요)</option>' : '');
+}
+function refreshThemeSelect(ov) {
+    const sel = $('[data-opt="themeName"]', ov);
+    if (!sel || !state.preview) return;
+    const st = getSettings();
+    const name = st.themeName;
+    sel.innerHTML = themeOptionsHtml();
+    sel.value = getThemes().some(t => t.name === name) ? name : '';
+    if (st.themeName !== sel.value) st.themeName = sel.value;
+    if (name && sel.value === name) renderStage().catch(err => console.error('[Excerpt] render', err)); // 뒤늦게 읽힌 테마 반영
 }
 function applyThemeVars(stage, name) {
     [...Object.values(THEME_VARS), '--SmartThemeBlurStrength'].forEach(v => stage.style.removeProperty(v));
@@ -1386,6 +1421,7 @@ function openPreview(items) {
     });
     syncOptUi(ov, s);
     Object.assign(pv, { marks: [], ruleInput: null, mzSel: null, mzActive: null, mzSeq: 0, pressUntil: 0, mzToken: 0 });
+    loadThemes().then(() => refreshThemeSelect(ov)).catch(() => { /* 목록 없이도 동작 */ });
     renderRulesUi(ov);
     // 복제본 안의 요소가 실리태번 쪽 클릭/터치 핸들러를 건드리지 않도록 이벤트를 창 안에서 끊는다
     ['click', 'dblclick', 'mousedown', 'mouseup', 'touchstart', 'touchend', 'pointerdown', 'pointerup'].forEach(t => ov.addEventListener(t, e => e.stopPropagation()));
@@ -1649,6 +1685,7 @@ function init() {
     }
 
     import('../../../power-user.js').then(m => { state.pu = m.power_user; }).catch(() => { /* getContext 로 대체 */ });
+    loadThemes().catch(() => { /* 미리 읽어 두기 */ });
     console.log('[Excerpt] ready');
 }
 
