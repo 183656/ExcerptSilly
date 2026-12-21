@@ -39,6 +39,7 @@ const state = {
     preview: null,
     pu: null,        // power-user 설정(테마 목록) 폴백
     themes: [],      // 읽어 둔 테마 목록
+    puThemes: null,
     themesTried: false,
 };
 
@@ -365,7 +366,7 @@ function mountUi() {
                             <div id="excerpt_list" class="menu_button menu_button_icon"><i class="fa-solid fa-list"></i><span>구간 보기</span></div>
                             <div id="excerpt_clear" class="menu_button menu_button_icon"><i class="fa-solid fa-xmark"></i><span>비우기</span></div>
                         </div>
-                        <small>v0.1.13</small>
+                        <small>v0.1.14</small>
                     </div>
                 </div>
             </div>`);
@@ -560,13 +561,13 @@ const THEME_VARS = {
     shadow_color: '--SmartThemeShadowColor', border_color: '--SmartThemeBorderColor',
 };
 function getThemes() {
-    const live = ctx()?.powerUserSettings?.themes ?? state.pu?.themes;
+    const live = ctx()?.powerUserSettings?.themes ?? state.pu?.themes ?? state.puThemes;
     if (Array.isArray(live) && live.length) return live;
     return state.themes || [];
 }
 // 테마 목록을 여러 경로로 읽는다: ① getContext ② power-user.js ③ 서버 설정(/api/settings/get)
 async function loadThemes() {
-    const live = ctx()?.powerUserSettings?.themes ?? state.pu?.themes;
+    const live = ctx()?.powerUserSettings?.themes ?? state.pu?.themes ?? state.puThemes;
     if (Array.isArray(live) && live.length) { state.themesTried = true; return live; }
     try {
         const c = ctx();
@@ -576,8 +577,12 @@ async function loadThemes() {
             body: JSON.stringify({}),
         });
         const data = await res.json();
-        const st = typeof data.settings === 'string' ? JSON.parse(data.settings) : data.settings;
-        if (Array.isArray(st?.power_user?.themes)) state.themes = st.power_user.themes;
+        let list = data.themes; // 최신 버전: 테마는 별도 목록으로 내려온다
+        if (!Array.isArray(list) || !list.length) {
+            const st = typeof data.settings === 'string' ? JSON.parse(data.settings) : data.settings;
+            list = st?.power_user?.themes; // 옛 버전
+        }
+        if (Array.isArray(list)) state.themes = list.filter(t => t && t.name);
     } catch (e) { console.warn('[Excerpt] themes fetch', e); }
     state.themesTried = true;
     return state.themes;
@@ -1099,7 +1104,9 @@ function inlineStyles(root) {
         const o = { e, css: cssOf(getComputedStyle(e)), pre: null, post: null };
         if (e.tagName === 'TEXTAREA') {
             o.ph = e.getAttribute('placeholder') || '';
-            o.phColor = getComputedStyle(e, '::placeholder').color;
+            const pcs = getComputedStyle(e, '::placeholder');
+            o.phColor = pcs.color;
+            o.phOpacity = pcs.opacity;
         }
         for (const w of ['before', 'after']) {
             const ps = getComputedStyle(e, '::' + w);
@@ -1118,7 +1125,8 @@ function inlineStyles(root) {
             d.setAttribute('style', o.css);
             d.style.color = o.phColor;
             d.style.whiteSpace = 'pre-wrap';
-            d.textContent = o.ph;
+            d.style.opacity = o.phOpacity;
+            d.textContent = parseFloat(o.phOpacity) === 0 ? '' : o.ph; // 테마 CSS 가 기본 문구를 숨겼으면 비운다
             o.e.replaceWith(d);
             return;
         }
@@ -1684,7 +1692,7 @@ function init() {
         const t = setInterval(() => { if (mountUi() || ++tries > 30) clearInterval(t); }, 500);
     }
 
-    import('../../../power-user.js').then(m => { state.pu = m.power_user; }).catch(() => { /* getContext 로 대체 */ });
+    import('../../../power-user.js').then(m => { state.pu = m.power_user; state.puThemes = m.themes; }).catch(() => { /* getContext 로 대체 */ });
     loadThemes().catch(() => { /* 미리 읽어 두기 */ });
     console.log('[Excerpt] ready');
 }
