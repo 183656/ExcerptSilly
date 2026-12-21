@@ -9,7 +9,7 @@
 const KEY = 'excerpt';
 const STAGE_W = 480; // 발췌 이미지의 기준 가로 폭(px)
 const DEFAULTS = {
-    useWindow: true, useMesBox: false, includeTopbar: false, includeSendbar: false,
+    useWindow: false, useMesBox: true, includeTopbar: false, includeSendbar: false, layoutVer: 2,
     showCharName: true, showCharAvatar: true, showUserName: true, showUserAvatar: true,
     gapStyle: 'dots', gapCustom: '',
     radius: 'soft', radiusCustom: '24',
@@ -61,6 +61,7 @@ function getSettings() {
     if (!['square', 'soft', 'custom'].includes(s.radius)) s.radius = 'soft'; // 이전 버전 값 정리
     if (!['3', '4', '6', '8', '12'].includes(String(s.mosaicSize))) s.mosaicSize = '4';
     if (!s.mosaicColor || String(s.mosaicColor).toLowerCase() === '#808080') s.mosaicColor = '#C7CEEA';
+    if (s.layoutVer !== 2) { s.layoutVer = 2; s.useWindow = false; s.useMesBox = true; } // 겹쳐 보이던 바깥 틀은 기본 끔
     return s;
 }
 const saveSettings = () => ctx()?.saveSettingsDebounced?.();
@@ -353,7 +354,7 @@ function mountUi() {
                     </div>
                     <div class="inline-drawer-content">
                         <small>채팅 글을 드래그하면 [발췌] [＋] 버튼이 떠요.</small>
-                        <label class="checkbox_label"><input type="checkbox" id="excerpt_opt_window"><span>메시지창 디자인 (기본)</span></label>
+                        <label class="checkbox_label"><input type="checkbox" id="excerpt_opt_window"><span>채팅창 틀</span></label>
                         <label class="checkbox_label"><input type="checkbox" id="excerpt_opt_topbar"><span>상단바 디자인</span></label>
                         <label class="checkbox_label"><input type="checkbox" id="excerpt_opt_sendbar"><span>하단 메시지창 디자인</span></label>
                         <div>모아둔 구간: <b id="excerpt_count">0</b>개</div>
@@ -362,7 +363,7 @@ function mountUi() {
                             <div id="excerpt_list" class="menu_button menu_button_icon"><i class="fa-solid fa-list"></i><span>구간 보기</span></div>
                             <div id="excerpt_clear" class="menu_button menu_button_icon"><i class="fa-solid fa-xmark"></i><span>비우기</span></div>
                         </div>
-                        <small>v0.1.11</small>
+                        <small>v0.1.12</small>
                     </div>
                 </div>
             </div>`);
@@ -963,6 +964,89 @@ function refreshMosaic() {
     }
 }
 
+/* --- CSS mask 로 그려진 아이콘(저장 도구가 못 그림)을 배경 이미지로 미리 구워 둔다 --- */
+function maskBox(iw, ih, W, H, size, pos) {
+    iw = iw || W; ih = ih || H;
+    let w = iw, h = ih;
+    const sz = String(size || 'auto').trim();
+    if (sz === 'contain') { const r = Math.min(W / iw, H / ih); w = iw * r; h = ih * r; }
+    else if (sz === 'cover') { const r = Math.max(W / iw, H / ih); w = iw * r; h = ih * r; }
+    else if (sz !== 'auto' && sz !== 'auto auto') {
+        const t = sz.split(/\s+/);
+        const val = (x, base) => (x.endsWith('%') ? base * parseFloat(x) / 100 : parseFloat(x));
+        w = t[0] === 'auto' ? null : val(t[0], W);
+        h = (t[1] === undefined || t[1] === 'auto') ? null : val(t[1], H);
+        if (w == null && h == null) { w = iw; h = ih; }
+        else if (w == null) w = iw * h / ih;
+        else if (h == null) h = ih * w / iw;
+    }
+    const pt = String(pos || '0% 0%').trim().split(/\s+/);
+    const place = (tok, free) => (tok === 'center' ? free / 2 : (tok === 'left' || tok === 'top') ? 0
+        : (tok === 'right' || tok === 'bottom') ? free : tok.endsWith('%') ? free * parseFloat(tok) / 100 : (parseFloat(tok) || 0));
+    return { x: place(pt[0], W - w), y: place(pt[1] ?? pt[0], H - h), w, h };
+}
+async function rasterizeMasks(root) {
+    const els = [root, ...root.querySelectorAll('*')];
+    for (const e of els) {
+        const cs = getComputedStyle(e);
+        const mi = (cs.maskImage && cs.maskImage !== 'none') ? cs.maskImage : (cs.webkitMaskImage && cs.webkitMaskImage !== 'none' ? cs.webkitMaskImage : '');
+        const m = /url\((['"]?)(.*?)\1\)/.exec(mi);
+        if (!m) continue;
+        const w = e.offsetWidth, h = e.offsetHeight;
+        const clearMask = () => ['mask-image', '-webkit-mask-image'].forEach(k => e.style.setProperty(k, 'none', 'important'));
+        if (w < 1 || h < 1) continue;
+        try {
+            const img = await loadImg(m[2]);
+            const S = 2;
+            const cv = document.createElement('canvas');
+            cv.width = Math.ceil(w * S);
+            cv.height = Math.ceil(h * S);
+            const c2 = cv.getContext('2d');
+            const bg = cs.backgroundColor;
+            c2.fillStyle = (bg && bg !== 'rgba(0, 0, 0, 0)' && bg !== 'transparent') ? bg : cs.color;
+            c2.fillRect(0, 0, cv.width, cv.height);
+            c2.globalCompositeOperation = 'destination-in';
+            const bx = maskBox(img.naturalWidth || img.width, img.naturalHeight || img.height, w, h,
+                cs.maskSize || cs.webkitMaskSize, cs.maskPosition || cs.webkitMaskPosition);
+            c2.drawImage(img, bx.x * S, bx.y * S, bx.w * S, bx.h * S);
+            e.style.setProperty('background-image', `url(${cv.toDataURL()})`, 'important');
+            e.style.setProperty('background-color', 'transparent', 'important');
+            e.style.setProperty('background-size', '100% 100%', 'important');
+            e.style.setProperty('background-repeat', 'no-repeat', 'important');
+            clearMask();
+        } catch (err) {
+            console.warn('[Excerpt] mask', err);
+            e.style.setProperty('background', 'none', 'important'); // 네모로 나오는 것보다 비우는 게 낫다
+            clearMask();
+        }
+    }
+}
+// 저장용 복제본에서만: 저장 도구가 어색하게 그리는 inset 그림자/입체 테두리를 단순화 (액자처럼 두껍게 보이는 현상)
+function splitShadows(v) {
+    const out = [];
+    let d = 0, cur = '';
+    for (const ch of v) {
+        if (ch === '(') d++;
+        if (ch === ')') d--;
+        if (ch === ',' && d === 0) { out.push(cur.trim()); cur = ''; } else cur += ch;
+    }
+    if (cur.trim()) out.push(cur.trim());
+    return out;
+}
+function simplifyForExport(root) {
+    root.querySelectorAll('*').forEach(e => {
+        const cs = getComputedStyle(e);
+        const bs = cs.boxShadow;
+        if (bs && bs !== 'none' && /inset/.test(bs)) {
+            const kept = splitShadows(bs).filter(x => !/\binset\b/.test(x));
+            e.style.setProperty('box-shadow', kept.length ? kept.join(', ') : 'none', 'important');
+        }
+        if (/ridge|groove|inset|outset|double/.test(cs.borderTopStyle + cs.borderLeftStyle)) {
+            e.style.setProperty('border-style', 'solid', 'important');
+        }
+    });
+}
+
 /* --- 복제본이 스타일시트에 의존하지 않도록, 지금 화면에서 계산된 스타일을 요소마다 직접 박는다 --- */
 function cssOf(cs) {
     let t = '';
@@ -1067,6 +1151,7 @@ function renderCards(root, items, s, opt = {}) {
     }
     const liveMes = $('#chat .mes');
     const basePad = (liveMes && parseFloat(getComputedStyle(liveMes).paddingLeft)) || 14;
+    const mcs = liveMes ? getComputedStyle(liveMes) : null;
     groups.forEach(g => {
         const showAv = g.isUser ? s.showUserAvatar : s.showCharAvatar;
         const showName = g.isUser ? s.showUserName : s.showCharName;
@@ -1088,7 +1173,16 @@ function renderCards(root, items, s, opt = {}) {
             `<div class="mes_block">` +
             (showName ? `<div class="ch_name flex-container"><div class="flex-container alignItemsBaseline"><span class="name_text">${esc(rep(g.name))}</span></div></div>` : '') +
             `<div class="mes_text">${parts}</div></div>`;
-        root.appendChild(mes);
+        if (s.useMesBox) {
+            // 블러 층이 박스의 반투명 배경 "아래"에 깔리도록 형제 요소로 둔다 (저장 이미지에서도 유리처럼 보이게)
+            const w = el('div', 'ste-mesw');
+            w.style.cssText = `position:relative;margin:${mcs ? mcs.margin : '0'};border-radius:${mcs ? mcs.borderRadius : '0'};`;
+            w.appendChild(el('div', 'ste-blurlayer'));
+            mes.style.setProperty('margin', '0', 'important');
+            mes.style.setProperty('position', 'relative', 'important');
+            w.appendChild(mes);
+            root.appendChild(w);
+        } else root.appendChild(mes);
     });
 }
 
@@ -1122,7 +1216,7 @@ async function renderStage() {
         if (tb) content.appendChild(tb);
     }
     const body = el('div', 'ste-body');
-    const panel = el('div', 'ste-panel', '<div class="ste-blurlayer"></div>');
+    const panel = el('div', 'ste-panel', s.useWindow ? '<div class="ste-blurlayer"></div>' : '');
     const liveChat = $('#chat');
     panel.style.borderRadius = s.useWindow && liveChat ? getComputedStyle(liveChat).borderRadius : '0';
     const { root: chatRoot, chatBox } = buildChatTree(!!s.useWindow);
@@ -1134,7 +1228,8 @@ async function renderStage() {
         const sb = buildSendbar(s);
         if (sb) {
             body.appendChild(sb);
-            try { inlineStyles(sb.lastElementChild); } catch (err) { console.error('[Excerpt] inline', err); }
+            try { inlineStyles(sb.lastElementChild); await rasterizeMasks(sb.lastElementChild); } catch (err) { console.error('[Excerpt] inline', err); }
+            if (my !== pv.token) return;
         }
     }
 
@@ -1198,7 +1293,7 @@ function openPreview(items) {
                     <select data-opt="themeName">${themeOptionsHtml()}</select>
                 </div>
                 <div class="ste-grp"><span class="ste-lab">디자인</span>
-                    <label><input type="checkbox" data-opt="useWindow"> 메시지창</label>
+                    <label><input type="checkbox" data-opt="useWindow"> 채팅창 틀</label>
                     <label><input type="checkbox" data-opt="useMesBox"> 메시지 박스</label>
                     <label><input type="checkbox" data-opt="includeTopbar"> 상단바</label>
                     <label><input type="checkbox" data-opt="includeSendbar"> 하단 메시지창</label>
@@ -1451,6 +1546,7 @@ async function renderStageCanvas(stage, scaleOverride) {
     host.appendChild(clone);
     document.body.appendChild(host);
     try {
+        simplifyForExport(clone);
         await document.fonts?.ready;
         await Promise.all([...clone.querySelectorAll('img')].map(i => (i.complete ? null : new Promise(r => { i.onload = i.onerror = r; }))));
         const H = clone.offsetHeight;

@@ -363,3 +363,8 @@
 .ste-stage:not(.ste-mzshow) .ste-mzov.on { outline: 2px dashed var(--SmartThemeBodyColor); outline-offset: 1px; }
 .ste-stage .ste-mz { cursor: pointer; }
 .ste-ron { flex: 0 0 auto; width: 20px; height: 20px; margin: 0 2px 0 0; }
+
+/* v0.1.12: 메시지 박스별 유리 층 */
+.ste-mesw > .ste-blurlayer { top: 0; left: 0; right: 0; bottom: 0; border-radius: inherit; z-index: 0; }
+.ste-nopanel .ste-panel .ste-mesw > .ste-blurlayer { display: block !important; }
+.ste-nopanel .ste-chat { text-shadow: none !important; }
