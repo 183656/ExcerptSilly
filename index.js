@@ -366,7 +366,7 @@ function mountUi() {
                             <div id="excerpt_list" class="menu_button menu_button_icon"><i class="fa-solid fa-list"></i><span>구간 보기</span></div>
                             <div id="excerpt_clear" class="menu_button menu_button_icon"><i class="fa-solid fa-xmark"></i><span>비우기</span></div>
                         </div>
-                        <small>v0.1.15</small>
+                        <small>v0.1.16</small>
                     </div>
                 </div>
             </div>`);
@@ -1198,47 +1198,103 @@ function hasRemoteImages(root) {
     return false;
 }
 async function embedImages(root) {
-    for (const e of [root, ...root.querySelectorAll('*')]) {
-        if (e.tagName === 'IMG') {
-            const src = e.getAttribute('src');
-            if (src && !src.startsWith('data:')) { const d = await toDataUrl(src); if (d) e.setAttribute('src', d); }
-        }
-        for (const prop of ['background-image', 'border-image-source', 'list-style-image']) {
-            const v = e.style.getPropertyValue(prop);
+    const els = [root, ...root.querySelectorAll('*')];
+    const props = ['background-image', 'border-image-source', 'list-style-image'];
+    const urls = new Set();
+    for (const e of els) {
+        if (e.tagName === 'IMG') { const sr = e.getAttribute('src'); if (sr && !sr.startsWith('data:')) urls.add(sr); }
+        for (const p of props) urlsIn(e.style.getPropertyValue(p)).forEach(u => { if (!u.startsWith('data:')) urls.add(u); });
+    }
+    const list = [...urls];
+    const map = new Map();
+    let idx = 0;
+    // 여러 장을 동시에 내려받는다 (한 장씩 하면 오래 걸림)
+    await Promise.all(Array.from({ length: Math.min(6, list.length) }, async () => {
+        while (idx < list.length) { const u = list[idx++]; map.set(u, await toDataUrl(u)); }
+    }));
+    for (const e of els) {
+        if (e.tagName === 'IMG') { const d = map.get(e.getAttribute('src')); if (d) e.setAttribute('src', d); }
+        for (const p of props) {
+            const v = e.style.getPropertyValue(p);
             if (!v || !v.includes('url(')) continue;
-            let nv = v;
-            for (const u of new Set(urlsIn(v).filter(x => !x.startsWith('data:')))) {
-                const d = await toDataUrl(u);
-                if (d) nv = nv.split(u).join(d);
-            }
-            if (nv !== v) e.style.setProperty(prop, nv, e.style.getPropertyPriority(prop));
+            const nv = v.replace(/url\((['"]?)(.*?)\1\)/g, (m, q, u) => {
+                if (u.startsWith('data:')) return m;
+                const d = map.get(u);
+                return d ? `url("${d}")` : 'linear-gradient(transparent,transparent)'; // 못 가져온 건 빼서 저장 도구가 기다리지 않게
+            });
+            if (nv !== v) e.style.setProperty(p, nv, e.style.getPropertyPriority(p));
         }
     }
     if (failedHosts.size) {
-        toast('warning', `온라인 이미지(${[...failedHosts].slice(0, 2).join(', ')}) 일부를 가져오지 못해 저장 이미지에서 빠질 수 있어요. 해당 서버가 외부 사용을 막은 경우예요. 실리태번 config.yaml 의 enableCorsProxy 를 켜면 해결될 수 있어요.`);
+        toast('warning', `온라인 이미지(${[...failedHosts].slice(0, 2).join(', ')})를 가져오지 못했어요. 해당 서버가 외부 사용을 막고 있어요. 실리태번 config.yaml 에서 enableCorsProxy: true 로 바꾸고 서버를 다시 켜면 해결될 수 있어요.`);
         failedHosts.clear();
     }
 }
 
 /* --- 다른 테마의 모양까지 그대로: 커스텀 CSS 를 "잠깐" 바꿔 계산해서 요소에 박은 뒤 즉시 되돌린다 (한 번의 동기 작업이라 화면에 보이지 않음) --- */
-function ensureThemeFonts(theme) {
-    const css = String(theme.custom_css || '');
-    const imports = css.match(/@import[^;]+;/g) || [];
-    const faces = css.match(/@font-face\s*\{[^}]*\}/g) || [];
-    if (!imports.length && !faces.length) return;
+const themeCssCache = new Map();
+// @import 는 비동기로 로드돼 바로 계산에 못 쓰므로, 내용을 내려받아 그 자리에 풀어 넣는다 (상대 주소는 절대 주소로)
+async function inlineCssImports(css, base = location.href, depth = 0) {
+    const re = /@import\s+(?:url\(\s*)?(['"]?)([^'")\s;]+)\1\s*\)?[^;]*;/g;
+    const found = [...css.matchAll(re)];
+    if (!found.length) return css;
+    let out = css;
+    for (const m of found) {
+        let text = '';
+        if (depth < 3) {
+            try {
+                const abs = new URL(m[2], base).href;
+                let r;
+                try { r = await fetch(abs, { mode: 'cors', credentials: 'omit' }); } catch { r = await fetch('/proxy/' + abs); }
+                if (r.ok) {
+                    let t = await r.text();
+                    t = t.replace(/url\(\s*(['"]?)(?!data:|https?:|\/\/)([^'")]+)\1\s*\)/g, (mm, q, u) => `url("${new URL(u, abs).href}")`);
+                    text = await inlineCssImports(t, abs, depth + 1);
+                }
+            } catch { /* 못 가져오면 건너뜀 */ }
+        }
+        out = out.split(m[0]).join(text);
+    }
+    return out;
+}
+async function themeCssFor(theme) {
+    if (themeCssCache.has(theme.name)) return themeCssCache.get(theme.name);
+    const css = await inlineCssImports(String(theme.custom_css || ''));
+    themeCssCache.set(theme.name, css);
+    return css;
+}
+function findCustomStyle() {
+    const byId = document.getElementById('custom-style');
+    if (byId) return byId;
+    const live = String(ctx()?.powerUserSettings?.custom_css ?? state.pu?.custom_css ?? '').trim();
+    if (!live) return null;
+    return [...document.querySelectorAll('style')].find(st => st.textContent.trim() === live) || null;
+}
+// 글꼴 정의(@font-face)만, 그리고 지금 없는 글꼴 이름만 추가한다. (다른 건 절대 화면에 붙이지 않음)
+function ensureThemeFonts(theme, css) {
     const id = 'ste-fonts-' + String(theme.name || '').replace(/[^\w가-힣]/g, '_');
     if (document.getElementById(id)) return;
+    const have = new Set([...document.fonts].map(f => String(f.family).replace(/["']/g, '').trim().toLowerCase()));
+    const faces = (css.match(/@font-face\s*\{[^}]*\}/g) || []).filter(f => {
+        const m = /font-family\s*:\s*([^;}]+)/i.exec(f);
+        const fam = m ? m[1].replace(/["']/g, '').trim().toLowerCase() : '';
+        return fam && !have.has(fam);
+    });
+    if (!faces.length) return;
     const st = document.createElement('style');
     st.id = id;
-    st.textContent = imports.join('\n') + '\n' + faces.join('\n'); // 글꼴 정의는 남겨 둬야 되돌린 뒤에도 글자가 유지된다
+    st.textContent = faces.join('\n');
     document.head.appendChild(st);
 }
-function withThemeCss(theme, fn) {
-    const styleEl = document.getElementById('custom-style');
-    const prev = styleEl ? styleEl.innerHTML : null;
+function withThemeCss(theme, css, fn) {
+    const styleEl = findCustomStyle();
+    const tmp = document.createElement('style');
+    tmp.textContent = css;
     const prevBody = document.body.className;
     try {
-        if (styleEl) styleEl.innerHTML = String(theme.custom_css || '');
+        // 원본 CSS 는 내용을 바꾸지 않고 잠깐 꺼 둔다 → 다시 켜도 다시 불러오지 않는다
+        if (styleEl) { styleEl.disabled = true; if (styleEl.sheet) styleEl.sheet.disabled = true; }
+        document.head.appendChild(tmp);
         if (theme.chat_display !== undefined) {
             const cls = ['flatchat', 'bubblechat', 'documentstyle'];
             cls.forEach(c => document.body.classList.remove(c));
@@ -1248,7 +1304,8 @@ function withThemeCss(theme, fn) {
         void document.body.offsetWidth; // 새 CSS 로 레이아웃 계산
         return fn();
     } finally {
-        if (styleEl && prev !== null) styleEl.innerHTML = prev;
+        tmp.remove();
+        if (styleEl) { styleEl.disabled = false; if (styleEl.sheet) styleEl.sheet.disabled = false; }
         document.body.className = prevBody;
     }
 }
@@ -1309,6 +1366,7 @@ function renderCards(root, items, s, opt = {}) {
         if (s.autoHeight) { // 테마가 장식 때문에 늘려 둔 높이를 글 길이에 맞춘다 (장식이 잘릴 수 있음)
             mes.style.setProperty('min-height', '0', 'important');
             mes.style.setProperty('height', 'auto', 'important');
+            mes.style.setProperty('padding-bottom', mcs ? mcs.paddingTop : '10px', 'important'); // 일러스트 자리로 늘려 둔 아래 여백 제거
         }
         if (!showAv) {
             // 사진이 없으면 글이 가장자리에 붙어 보이므로 좌우 여백을 조금 더 준다
@@ -1356,6 +1414,7 @@ async function renderStage() {
 
     stage.innerHTML = '';
     stage.classList.toggle('ste-nopanel', !s.useWindow);
+    stage.classList.toggle('ste-autoh', !!s.autoHeight);
     stage.style.setProperty('--ste-radius', frameRadiusPx(s) + 'px');
     applyThemeVars(stage, s.themeName);
     const themeObj = s.themeName ? getThemes().find(t => t.name === s.themeName) : null;
@@ -1392,8 +1451,10 @@ async function renderStage() {
     let swapped = false;
     if (swapTheme) {
         try {
-            ensureThemeFonts(themeObj);
-            withThemeCss(themeObj, () => freezeStage(stage));
+            const themeCss = await themeCssFor(themeObj);
+            if (my !== pv.token) return;
+            ensureThemeFonts(themeObj, themeCss);
+            withThemeCss(themeObj, themeCss, () => freezeStage(stage));
             await rasterizeMasks(stage);
             await embedImages(stage);
             swapped = true;
@@ -1728,7 +1789,7 @@ async function renderStageCanvas(stage, scaleOverride) {
         await Promise.all([...clone.querySelectorAll('img')].map(i => (i.complete ? null : new Promise(r => { i.onload = i.onerror = r; }))));
         const H = clone.offsetHeight;
         const sc = scaleOverride || Math.max(1, Math.min(2, Math.sqrt(14e6 / (STAGE_W * H))));
-        const canvas = await h2c(clone, { scale: sc, useCORS: true, backgroundColor: null, logging: false });
+        const canvas = await h2c(clone, { scale: sc, useCORS: true, backgroundColor: null, logging: false, imageTimeout: 5000 });
         return { canvas, sc };
     } finally {
         host.remove();

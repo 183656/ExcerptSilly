@@ -371,3 +371,6 @@
 
 /* v0.1.15 */
 .ste-grp select[data-opt="themeName"] { flex: 1 1 100%; min-width: 0; max-width: 100%; text-overflow: ellipsis; }
+
+/* v0.1.16 */
+.ste-autoh .mes_block, .ste-autoh .mes_text { min-height: 0 !important; height: auto !important; }
