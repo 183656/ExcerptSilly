@@ -9,7 +9,7 @@
 const KEY = 'excerpt';
 const STAGE_W = 480; // 발췌 이미지의 기준 가로 폭(px)
 const DEFAULTS = {
-    useWindow: false, useMesBox: true, includeTopbar: false, includeSendbar: false, layoutVer: 2,
+    useWindow: false, useMesBox: true, includeTopbar: false, includeSendbar: false, layoutVer: 2, autoHeight: false,
     showCharName: true, showCharAvatar: true, showUserName: true, showUserAvatar: true,
     gapStyle: 'dots', gapCustom: '',
     radius: 'soft', radiusCustom: '24',
@@ -366,7 +366,7 @@ function mountUi() {
                             <div id="excerpt_list" class="menu_button menu_button_icon"><i class="fa-solid fa-list"></i><span>구간 보기</span></div>
                             <div id="excerpt_clear" class="menu_button menu_button_icon"><i class="fa-solid fa-xmark"></i><span>비우기</span></div>
                         </div>
-                        <small>v0.1.14</small>
+                        <small>v0.1.15</small>
                     </div>
                 </div>
             </div>`);
@@ -1036,7 +1036,7 @@ async function rasterizeMasks(root) {
         const clearMask = () => ['mask-image', '-webkit-mask-image'].forEach(k => e.style.setProperty(k, 'none', 'important'));
         if (w < 1 || h < 1) continue;
         try {
-            const img = await loadImg(m[2]);
+            const img = await loadImg((await toDataUrl(m[2])) || m[2]);
             const S = 2;
             const cv = document.createElement('canvas');
             cv.width = Math.ceil(w * S);
@@ -1097,8 +1097,16 @@ function cssOf(cs) {
     }
     return t + 'transition:none;animation:none;';
 }
-function inlineStyles(root) {
-    const els = [root, ...root.querySelectorAll('*')];
+function mkPseudo(info) {
+    let n;
+    if (info.img) { n = document.createElement('img'); n.src = info.img; n.alt = ''; }
+    else { n = document.createElement('span'); n.textContent = info.text; }
+    n.setAttribute('style', info.css);
+    return n;
+}
+function inlineStyles(root, opt = {}) {
+    const skip = e => e.classList.contains('ste-blurlayer') || e.classList.contains('ste-noexport') || e.tagName === 'CANVAS';
+    const els = [...(opt.includeRoot === false ? [] : [root]), ...root.querySelectorAll('*')].filter(e => !skip(e));
     // 1단계: DOM 을 바꾸기 전에 전부 읽는다
     const plan = els.map(e => {
         const o = { e, css: cssOf(getComputedStyle(e)), pre: null, post: null };
@@ -1112,13 +1120,16 @@ function inlineStyles(root) {
             const ps = getComputedStyle(e, '::' + w);
             const c = ps.content;
             if (c && c !== 'none' && c !== 'normal' && ps.display !== 'none') {
+                const um = /^url\((['"]?)(.*?)\1\)/.exec(c);
                 const m = /^(["'])([\s\S]*)\1$/.exec(c);
-                o[w === 'before' ? 'pre' : 'post'] = { text: m ? m[2].replace(/\\(["'\\])/g, '$1') : '', css: cssOf(ps) };
+                o[w === 'before' ? 'pre' : 'post'] = um
+                    ? { img: um[2], css: cssOf(ps) }
+                    : { text: m ? m[2].replace(/\\(["'\\])/g, '$1') : '', css: cssOf(ps) };
             }
         }
         return o;
     });
-    // 2단계: 적용 (::before/::after 는 진짜 span 으로, textarea 는 안내문구가 보이는 div 로)
+    // 2단계: 적용 (::before/::after 는 진짜 요소로, textarea 는 안내문구가 보이는 div 로)
     plan.forEach(o => {
         if (o.e.tagName === 'TEXTAREA') {
             const d = document.createElement('div');
@@ -1131,22 +1142,115 @@ function inlineStyles(root) {
             return;
         }
         o.e.setAttribute('style', o.css);
+        // 테마 CSS 가 다시 겹치지 않도록 테마 쪽 class/id 는 지우고, 내 코드가 쓰는 ste- class 만 남긴다
+        const keep = [...o.e.classList].filter(c => c.startsWith('ste-'));
         o.e.removeAttribute('class');
+        keep.forEach(c => o.e.classList.add(c));
         o.e.removeAttribute('id');
-        if (o.pre) {
-            const sp = document.createElement('span');
-            sp.setAttribute('style', o.pre.css);
-            sp.textContent = o.pre.text;
-            o.e.insertBefore(sp, o.e.firstChild);
-        }
-        if (o.post) {
-            const sp = document.createElement('span');
-            sp.setAttribute('style', o.post.css);
-            sp.textContent = o.post.text;
-            o.e.appendChild(sp);
-        }
+        if (o.pre) o.e.insertBefore(mkPseudo(o.pre), o.e.firstChild);
+        if (o.post) o.e.appendChild(mkPseudo(o.post));
     });
-    root.classList.add('ste-nopseudo'); // 진짜 span 으로 옮겼으니 원래 가상요소는 끈다
+    root.classList.add('ste-nopseudo'); // 진짜 요소로 옮겼으니 원래 가상요소는 끈다
+}
+function freezeStage(stage) {
+    inlineStyles(stage, { includeRoot: false });
+    stage.dataset.frozen = '1';
+}
+
+/* --- 온라인 이미지: 서버가 허용하면 내려받아 data: 주소로 내장 (저장 도구는 CORS 없는 원격 이미지를 못 읽는다) --- */
+const imgCache = new Map();
+const failedHosts = new Set();
+async function toDataUrl(url) {
+    if (!url || url.startsWith('data:')) return url;
+    let abs;
+    try { abs = new URL(url, location.href).href; } catch { return null; }
+    if (imgCache.has(abs)) return imgCache.get(abs);
+    let blob = null;
+    const tries = [() => fetch(abs, { mode: 'cors', credentials: 'omit' }), () => fetch('/proxy/' + abs)];
+    for (const t of tries) {
+        try { const r = await t(); if (r.ok) { blob = await r.blob(); break; } } catch { /* 다음 방법 */ }
+    }
+    let out = null;
+    if (blob) out = await new Promise(res => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.onerror = () => res(null); fr.readAsDataURL(blob); });
+    if (!out) { try { failedHosts.add(new URL(abs).host); } catch { /* noop */ } }
+    imgCache.set(abs, out);
+    return out;
+}
+function urlsIn(v) {
+    const out = [];
+    String(v || '').replace(/url\((['"]?)(.*?)\1\)/g, (m, q, u) => { out.push(u); return m; });
+    return out;
+}
+function isRemote(u) {
+    try {
+        const a = new URL(u, location.href);
+        return a.protocol !== 'data:' && a.protocol !== 'blob:' && a.origin !== location.origin;
+    } catch { return false; }
+}
+function hasRemoteImages(root) {
+    for (const e of [root, ...root.querySelectorAll('*')]) {
+        if (e.tagName === 'IMG' && isRemote(e.getAttribute('src'))) return true;
+        for (const pe of [null, '::before', '::after']) {
+            const cs = getComputedStyle(e, pe);
+            if ([cs.backgroundImage, cs.borderImageSource, cs.content, cs.listStyleImage].some(v => urlsIn(v).some(isRemote))) return true;
+        }
+    }
+    return false;
+}
+async function embedImages(root) {
+    for (const e of [root, ...root.querySelectorAll('*')]) {
+        if (e.tagName === 'IMG') {
+            const src = e.getAttribute('src');
+            if (src && !src.startsWith('data:')) { const d = await toDataUrl(src); if (d) e.setAttribute('src', d); }
+        }
+        for (const prop of ['background-image', 'border-image-source', 'list-style-image']) {
+            const v = e.style.getPropertyValue(prop);
+            if (!v || !v.includes('url(')) continue;
+            let nv = v;
+            for (const u of new Set(urlsIn(v).filter(x => !x.startsWith('data:')))) {
+                const d = await toDataUrl(u);
+                if (d) nv = nv.split(u).join(d);
+            }
+            if (nv !== v) e.style.setProperty(prop, nv, e.style.getPropertyPriority(prop));
+        }
+    }
+    if (failedHosts.size) {
+        toast('warning', `온라인 이미지(${[...failedHosts].slice(0, 2).join(', ')}) 일부를 가져오지 못해 저장 이미지에서 빠질 수 있어요. 해당 서버가 외부 사용을 막은 경우예요. 실리태번 config.yaml 의 enableCorsProxy 를 켜면 해결될 수 있어요.`);
+        failedHosts.clear();
+    }
+}
+
+/* --- 다른 테마의 모양까지 그대로: 커스텀 CSS 를 "잠깐" 바꿔 계산해서 요소에 박은 뒤 즉시 되돌린다 (한 번의 동기 작업이라 화면에 보이지 않음) --- */
+function ensureThemeFonts(theme) {
+    const css = String(theme.custom_css || '');
+    const imports = css.match(/@import[^;]+;/g) || [];
+    const faces = css.match(/@font-face\s*\{[^}]*\}/g) || [];
+    if (!imports.length && !faces.length) return;
+    const id = 'ste-fonts-' + String(theme.name || '').replace(/[^\w가-힣]/g, '_');
+    if (document.getElementById(id)) return;
+    const st = document.createElement('style');
+    st.id = id;
+    st.textContent = imports.join('\n') + '\n' + faces.join('\n'); // 글꼴 정의는 남겨 둬야 되돌린 뒤에도 글자가 유지된다
+    document.head.appendChild(st);
+}
+function withThemeCss(theme, fn) {
+    const styleEl = document.getElementById('custom-style');
+    const prev = styleEl ? styleEl.innerHTML : null;
+    const prevBody = document.body.className;
+    try {
+        if (styleEl) styleEl.innerHTML = String(theme.custom_css || '');
+        if (theme.chat_display !== undefined) {
+            const cls = ['flatchat', 'bubblechat', 'documentstyle'];
+            cls.forEach(c => document.body.classList.remove(c));
+            const m = cls[Number(theme.chat_display)];
+            if (m) document.body.classList.add(m);
+        }
+        void document.body.offsetWidth; // 새 CSS 로 레이아웃 계산
+        return fn();
+    } finally {
+        if (styleEl && prev !== null) styleEl.innerHTML = prev;
+        document.body.className = prevBody;
+    }
 }
 
 function buildTopbar() {
@@ -1202,6 +1306,10 @@ function renderCards(root, items, s, opt = {}) {
         mes.setAttribute('is_user', String(g.isUser));
         mes.setAttribute('ch_name', rep(g.name));
         if (!s.useMesBox) for (const [k, v] of Object.entries(RESET_MES)) mes.style.setProperty(k, v, 'important');
+        if (s.autoHeight) { // 테마가 장식 때문에 늘려 둔 높이를 글 길이에 맞춘다 (장식이 잘릴 수 있음)
+            mes.style.setProperty('min-height', '0', 'important');
+            mes.style.setProperty('height', 'auto', 'important');
+        }
         if (!showAv) {
             // 사진이 없으면 글이 가장자리에 붙어 보이므로 좌우 여백을 조금 더 준다
             mes.style.setProperty('padding-left', basePad + 10 + 'px', 'important');
@@ -1250,6 +1358,9 @@ async function renderStage() {
     stage.classList.toggle('ste-nopanel', !s.useWindow);
     stage.style.setProperty('--ste-radius', frameRadiusPx(s) + 'px');
     applyThemeVars(stage, s.themeName);
+    const themeObj = s.themeName ? getThemes().find(t => t.name === s.themeName) : null;
+    const swapTheme = !!themeObj && themeObj.name !== (ctx()?.powerUserSettings?.theme ?? state.pu?.theme);
+    stage.dataset.frozen = '';
     stage.appendChild(el('div', 'ste-bg'));
     const content = el('div', 'ste-content');
     stage.appendChild(content);
@@ -1271,12 +1382,28 @@ async function renderStage() {
         const sb = buildSendbar(s);
         if (sb) {
             body.appendChild(sb);
-            try { inlineStyles(sb.lastElementChild); await rasterizeMasks(sb.lastElementChild); } catch (err) { console.error('[Excerpt] inline', err); }
+            if (!swapTheme) { // 다른 테마면 아래에서 그 테마 CSS 로 한꺼번에 고정한다
+                try { inlineStyles(sb.lastElementChild); await rasterizeMasks(sb.lastElementChild); } catch (err) { console.error('[Excerpt] inline', err); }
+            }
             if (my !== pv.token) return;
         }
     }
 
-    fixFont(stage);
+    let swapped = false;
+    if (swapTheme) {
+        try {
+            ensureThemeFonts(themeObj);
+            withThemeCss(themeObj, () => freezeStage(stage));
+            await rasterizeMasks(stage);
+            await embedImages(stage);
+            swapped = true;
+        } catch (err) {
+            console.error('[Excerpt] theme', err);
+            toast('error', '테마 적용 오류: ' + (err?.message || err));
+        }
+        if (my !== pv.token) return;
+    }
+    if (swapped) stage.classList.remove('ste-fontfix'); else fixFont(stage);
     fit();
     await document.fonts?.ready;
     await Promise.all([...stage.querySelectorAll('img')].map(i => (i.complete ? null : new Promise(r => { i.onload = i.onerror = r; }))));
@@ -1338,6 +1465,7 @@ function openPreview(items) {
                 <div class="ste-grp"><span class="ste-lab">디자인</span>
                     <label><input type="checkbox" data-opt="useWindow"> 채팅창 틀</label>
                     <label><input type="checkbox" data-opt="useMesBox"> 메시지 박스</label>
+                    <label><input type="checkbox" data-opt="autoHeight"> 높이 자동</label>
                     <label><input type="checkbox" data-opt="includeTopbar"> 상단바</label>
                     <label><input type="checkbox" data-opt="includeSendbar"> 하단 메시지창</label>
                 </div>
@@ -1590,6 +1718,11 @@ async function renderStageCanvas(stage, scaleOverride) {
     host.appendChild(clone);
     document.body.appendChild(host);
     try {
+        if (stage.dataset.frozen !== '1' && hasRemoteImages(clone)) {
+            freezeStage(clone);
+            await rasterizeMasks(clone);
+            await embedImages(clone);
+        }
         simplifyForExport(clone);
         await document.fonts?.ready;
         await Promise.all([...clone.querySelectorAll('img')].map(i => (i.complete ? null : new Promise(r => { i.onload = i.onerror = r; }))));

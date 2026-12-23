@@ -368,3 +368,6 @@
 .ste-mesw > .ste-blurlayer { top: 0; left: 0; right: 0; bottom: 0; border-radius: inherit; z-index: 0; }
 .ste-nopanel .ste-panel .ste-mesw > .ste-blurlayer { display: block !important; }
 .ste-nopanel .ste-chat { text-shadow: none !important; }
+
+/* v0.1.15 */
+.ste-grp select[data-opt="themeName"] { flex: 1 1 100%; min-width: 0; max-width: 100%; text-overflow: ellipsis; }
