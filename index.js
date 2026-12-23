@@ -9,7 +9,7 @@
 const KEY = 'excerpt';
 const STAGE_W = 480; // 발췌 이미지의 기준 가로 폭(px)
 const DEFAULTS = {
-    useWindow: false, useMesBox: true, includeTopbar: false, includeSendbar: false, layoutVer: 2, autoHeight: false,
+    useWindow: false, useMesBox: true, includeTopbar: false, includeSendbar: false, layoutVer: 2, autoHeight: false, bgName: '', themeBg: {},
     showCharName: true, showCharAvatar: true, showUserName: true, showUserAvatar: true,
     gapStyle: 'dots', gapCustom: '',
     radius: 'soft', radiusCustom: '24',
@@ -40,6 +40,8 @@ const state = {
     pu: null,        // power-user 설정(테마 목록) 폴백
     themes: [],      // 읽어 둔 테마 목록
     puThemes: null,
+    bgs: [],
+    bgsTried: false,
     themesTried: false,
 };
 
@@ -61,6 +63,7 @@ function getSettings() {
     const s = (store[KEY] ??= {});
     for (const [k, v] of Object.entries(DEFAULTS)) if (s[k] === undefined) s[k] = typeof v === 'object' ? structuredClone(v) : v;
     for (const k of ['rules', 'findWords', 'replWords']) if (!Array.isArray(s[k])) s[k] = structuredClone(DEFAULTS[k]);
+    if (!s.themeBg || typeof s.themeBg !== 'object') s.themeBg = {};
     if (!['square', 'soft', 'custom'].includes(s.radius)) s.radius = 'soft'; // 이전 버전 값 정리
     if (!['3', '4', '6', '8', '12'].includes(String(s.mosaicSize))) s.mosaicSize = '4';
     if (!s.mosaicColor || String(s.mosaicColor).toLowerCase() === '#808080') s.mosaicColor = '#C7CEEA';
@@ -366,7 +369,7 @@ function mountUi() {
                             <div id="excerpt_list" class="menu_button menu_button_icon"><i class="fa-solid fa-list"></i><span>구간 보기</span></div>
                             <div id="excerpt_clear" class="menu_button menu_button_icon"><i class="fa-solid fa-xmark"></i><span>비우기</span></div>
                         </div>
-                        <small>v0.1.16</small>
+                        <small>v0.1.17</small>
                     </div>
                 </div>
             </div>`);
@@ -399,7 +402,40 @@ function mountUi() {
 }
 
 /* ---------- 배경 / 블러 굽기 ---------- */
+async function loadBackgrounds() {
+    try {
+        const c = ctx();
+        const res = await fetch('/api/backgrounds/all', {
+            method: 'POST',
+            headers: c?.getRequestHeaders?.() ?? { 'Content-Type': 'application/json' },
+            body: JSON.stringify({}),
+        });
+        const data = await res.json();
+        const arr = Array.isArray(data) ? data : (data.images || []);
+        state.bgs = arr.map(x => (typeof x === 'string' ? x : (x.filename || x.name || ''))).filter(Boolean);
+    } catch (e) { console.warn('[Excerpt] backgrounds', e); }
+    state.bgsTried = true;
+    return state.bgs;
+}
+function bgOptionsHtml() {
+    return '<option value="">현재 배경</option>' + state.bgs.map(n => `<option value="${esc(n)}">${esc(n)}</option>`).join('') +
+        (state.bgsTried && !state.bgs.length ? '<option value="" disabled>(배경 목록을 읽지 못했어요)</option>' : '');
+}
+function refreshBgSelect(ov) {
+    const sel = $('[data-opt="bgName"]', ov);
+    if (!sel || !state.preview) return;
+    const name = getSettings().bgName;
+    sel.innerHTML = bgOptionsHtml();
+    sel.value = state.bgs.includes(name) ? name : '';
+    if (name && sel.value === name) renderStage().catch(err => console.error('[Excerpt] render', err));
+}
 function getBackground() {
+    const st = getSettings();
+    if (st.bgName) return { url: 'backgrounds/' + encodeURIComponent(st.bgName), blur: 0 };
+    if (state.preview?.themeBg?.url) return state.preview.themeBg;
+    return readLiveBackground();
+}
+function readLiveBackground() {
     for (const id of ['bg_custom', 'bg1']) {
         const e = document.getElementById(id);
         if (!e) continue;
@@ -1250,16 +1286,20 @@ async function inlineCssImports(css, base = location.href, depth = 0) {
                     let t = await r.text();
                     t = t.replace(/url\(\s*(['"]?)(?!data:|https?:|\/\/)([^'")]+)\1\s*\)/g, (mm, q, u) => `url("${new URL(u, abs).href}")`);
                     text = await inlineCssImports(t, abs, depth + 1);
-                }
-            } catch { /* 못 가져오면 건너뜀 */ }
+                    importStats.ok++;
+                } else importStats.fail++;
+            } catch { importStats.fail++; /* 못 가져오면 건너뜀 */ }
         }
         out = out.split(m[0]).join(text);
     }
     return out;
 }
+const importStats = { ok: 0, fail: 0 };
 async function themeCssFor(theme) {
     if (themeCssCache.has(theme.name)) return themeCssCache.get(theme.name);
+    importStats.ok = 0; importStats.fail = 0;
     const css = await inlineCssImports(String(theme.custom_css || ''));
+    if (importStats.fail) toast('warning', `이 테마가 불러오는 CSS 파일 ${importStats.ok + importStats.fail}개 중 ${importStats.fail}개를 못 가져와서 모양이 다를 수 있어요. (서버가 외부 사용을 막은 경우 config.yaml 의 enableCorsProxy: true 를 켜 보세요)`);
     themeCssCache.set(theme.name, css);
     return css;
 }
@@ -1300,6 +1340,9 @@ function withThemeCss(theme, css, fn) {
             cls.forEach(c => document.body.classList.remove(c));
             const m = cls[Number(theme.chat_display)];
             if (m) document.body.classList.add(m);
+        }
+        for (const [k, cls] of Object.entries({ waifuMode: 'waifuMode', fast_ui_mode: 'no-blur', noShadows: 'noShadows' })) {
+            if (theme[k] !== undefined) document.body.classList.toggle(cls, !!theme[k]);
         }
         void document.body.offsetWidth; // 새 CSS 로 레이아웃 계산
         return fn();
@@ -1367,6 +1410,8 @@ function renderCards(root, items, s, opt = {}) {
             mes.style.setProperty('min-height', '0', 'important');
             mes.style.setProperty('height', 'auto', 'important');
             mes.style.setProperty('padding-bottom', mcs ? mcs.paddingTop : '10px', 'important'); // 일러스트 자리로 늘려 둔 아래 여백 제거
+            mes.style.setProperty('max-height', 'none', 'important');
+            mes.style.setProperty('aspect-ratio', 'auto', 'important');
         }
         if (!showAv) {
             // 사진이 없으면 글이 가장자리에 붙어 보이므로 좌우 여백을 조금 더 준다
@@ -1382,6 +1427,11 @@ function renderCards(root, items, s, opt = {}) {
             `<div class="mes_block">` +
             (showName ? `<div class="ch_name flex-container"><div class="flex-container alignItemsBaseline"><span class="name_text">${esc(rep(g.name))}</span></div></div>` : '') +
             `<div class="mes_text">${parts}</div></div>`;
+        if (s.autoHeight) {
+            mes.querySelectorAll('.mes_block, .mes_text').forEach(n => {
+                for (const [k, v] of [['min-height', '0'], ['height', 'auto'], ['max-height', 'none'], ['padding-bottom', '0'], ['margin-bottom', '0'], ['aspect-ratio', 'auto']]) n.style.setProperty(k, v, 'important');
+            });
+        }
         if (s.useMesBox) {
             // 블러 층이 박스의 반투명 배경 "아래"에 깔리도록 형제 요소로 둔다 (저장 이미지에서도 유리처럼 보이게)
             const w = el('div', 'ste-mesw');
@@ -1420,6 +1470,7 @@ async function renderStage() {
     const themeObj = s.themeName ? getThemes().find(t => t.name === s.themeName) : null;
     const swapTheme = !!themeObj && themeObj.name !== (ctx()?.powerUserSettings?.theme ?? state.pu?.theme);
     stage.dataset.frozen = '';
+    pv.themeBg = null;
     stage.appendChild(el('div', 'ste-bg'));
     const content = el('div', 'ste-content');
     stage.appendChild(content);
@@ -1454,7 +1505,7 @@ async function renderStage() {
             const themeCss = await themeCssFor(themeObj);
             if (my !== pv.token) return;
             ensureThemeFonts(themeObj, themeCss);
-            withThemeCss(themeObj, themeCss, () => freezeStage(stage));
+            withThemeCss(themeObj, themeCss, () => { freezeStage(stage); pv.themeBg = readLiveBackground(); });
             await rasterizeMasks(stage);
             await embedImages(stage);
             swapped = true;
@@ -1522,6 +1573,9 @@ function openPreview(items) {
             <div class="ste-opts">
                 <div class="ste-grp"><span class="ste-lab">테마</span>
                     <select data-opt="themeName">${themeOptionsHtml()}</select>
+                </div>
+                <div class="ste-grp"><span class="ste-lab">배경</span>
+                    <select data-opt="bgName">${bgOptionsHtml()}</select>
                 </div>
                 <div class="ste-grp"><span class="ste-lab">디자인</span>
                     <label><input type="checkbox" data-opt="useWindow"> 채팅창 틀</label>
@@ -1619,6 +1673,7 @@ function openPreview(items) {
     syncOptUi(ov, s);
     Object.assign(pv, { marks: [], ruleInput: null, mzSel: null, mzActive: null, mzSeq: 0, pressUntil: 0, mzToken: 0 });
     loadThemes().then(() => refreshThemeSelect(ov)).catch(() => { /* 목록 없이도 동작 */ });
+    loadBackgrounds().then(() => refreshBgSelect(ov)).catch(() => { /* 목록 없이도 동작 */ });
     renderRulesUi(ov);
     // 복제본 안의 요소가 실리태번 쪽 클릭/터치 핸들러를 건드리지 않도록 이벤트를 창 안에서 끊는다
     ['click', 'dblclick', 'mousedown', 'mouseup', 'touchstart', 'touchend', 'pointerdown', 'pointerup'].forEach(t => ov.addEventListener(t, e => e.stopPropagation()));
@@ -1683,6 +1738,12 @@ function openPreview(items) {
     const applyOpt = o => {
         const st = getSettings();
         st[o.dataset.opt] = o.type === 'checkbox' ? o.checked : o.value;
+        if (o.dataset.opt === 'themeName') {
+            const mem = st.themeBg?.[o.value || '__current__'];
+            if (mem !== undefined) st.bgName = mem; // 이 테마에서 마지막으로 고른 배경을 불러온다
+        } else if (o.dataset.opt === 'bgName') {
+            st.themeBg[st.themeName || '__current__'] = o.value; // 테마별로 배경을 기억한다
+        }
         saveSettings();
         syncOptUi(ov, st);
         renderStage().catch(err => console.error('[Excerpt] render', err));
